@@ -9,6 +9,7 @@ import datetime
 import errno
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import zoneinfo
 
 from thebees import config as thebees_config
@@ -87,14 +89,14 @@ def run_bounded(argv, timeout, cancel=None, **options):
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
-def run_bounded_stdout(argv, timeout, max_bytes=MAX_LIVE_STDOUT, cancel=None, **options):
-    """Run a command with no stdin/stderr, capping stdout at `max_bytes` and killing its process group past the cap or timeout.
+def run_bounded_stdout(argv, timeout, max_bytes=MAX_LIVE_STDOUT, cancel=None, stderr=subprocess.DEVNULL, **options):
+    """Run a command with no stdin, capping stdout at `max_bytes` and killing its process group past the cap or timeout.
 
     Returns (returncode, stdout_text, overflow). Raises subprocess.TimeoutExpired or OSError."""
     if cancel is not None and cancel.is_set():
         return -signal.SIGKILL, "", False
     proc = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
         start_new_session=True, **options,
     )
     if not register_live(proc, cancel):
@@ -1012,6 +1014,117 @@ def parse_agy_acp_usage_text(text):
     return out
 
 
+AGY_CLEAN_TIMEOUT = 10.0
+AGY_ARCHIVE_TIMEOUT = 5.0
+
+
+def _agy_keep_conversations(env=None):
+    if env is not None and "THEBEES_KEEP_AGY_CONVERSATIONS" in env:
+        raw = env.get("THEBEES_KEEP_AGY_CONVERSATIONS") or ""
+    else:
+        raw = os.environ.get("THEBEES_KEEP_AGY_CONVERSATIONS", "")
+    return str(raw).strip().lower() in ("1", "true", "yes")
+
+
+_AGY_SESSION_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,256}\Z")
+
+
+def _valid_agy_session_id(session_id):
+    if not isinstance(session_id, str):
+        return ""
+    sid = session_id.strip()
+    if not sid or sid.startswith("-") or not _AGY_SESSION_ID_RE.fullmatch(sid):
+        return ""
+    return sid
+
+
+def _parse_loopback_address(raw):
+    """Parse `host:port` (or `http://host:port`) and permit only loopback hosts."""
+    if not isinstance(raw, str):
+        return None
+    addr = raw.strip()
+    if not addr or any(ch.isspace() or ch == "\x00" for ch in addr):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(addr if "://" in addr else f"http://{addr}")
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme != "http" or parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname
+    if not host or not port or not thebees_config._is_loopback_host(host):
+        return None
+    return host, port
+
+
+def archive_agy_conversation(session_id, *, timeout=AGY_ARCHIVE_TIMEOUT, env=None):
+    """Best-effort archive an `agy` conversation via Antigravity's local `ConversationService`.
+
+    Hides the conversation from Antigravity's UI/history lists while keeping its transcript on disk for
+    local session search (matching Claude and Codex workers). Requires `ANTIGRAVITY_LS_ADDRESS`
+    (loopback-only) and `ANTIGRAVITY_CSRF_TOKEN` in `env` (or `os.environ`). Honors
+    `THEBEES_KEEP_AGY_CONVERSATIONS=1`. Fail-soft; never raises."""
+    if _agy_keep_conversations(env):
+        return False
+    sid = _valid_agy_session_id(session_id)
+    if not sid:
+        return False
+    source = env if env is not None else os.environ
+    endpoint = _parse_loopback_address(source.get("ANTIGRAVITY_LS_ADDRESS"))
+    raw_csrf = source.get("ANTIGRAVITY_CSRF_TOKEN")
+    csrf = raw_csrf.strip() if isinstance(raw_csrf, str) else ""
+    if endpoint is None or not csrf or any(ch in csrf for ch in ("\r", "\n", "\x00")):
+        return False
+    host, port = endpoint
+    payload = json.dumps({"conversationId": sid, "annotations": {"archived": True, "tags": ["thebees"]}}).encode("utf-8")
+    conn = http.client.HTTPConnection(host, port, timeout=max(0.5, float(timeout)))
+    try:
+        conn.request(
+            "POST",
+            "/product.v1.ConversationService/UpdateConversation",
+            body=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": csrf,
+            },
+        )
+        resp = conn.getresponse()
+        resp.read(4096)
+        return resp.status == 200
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            conn.close()
+
+
+def clean_agy_conversation(command, session_id, *, timeout=AGY_CLEAN_TIMEOUT, cancel=None, env=None):
+    """Best-effort delete a throwaway `agy` conversation so swarm/probe runs do not clutter history.
+
+    Honors `THEBEES_KEEP_AGY_CONVERSATIONS=1` as a debug opt-out. Fail-soft on older `agy` binaries
+    or timeouts; never raises."""
+    if _agy_keep_conversations(env):
+        return False
+    if not command:
+        return False
+    sid = _valid_agy_session_id(session_id)
+    if not sid:
+        return False
+    cmd = list(command)
+    if "--" in cmd:
+        return False
+    argv = [*cmd, "conversations", "clean", "--yes", sid]
+    try:
+        rc, _out, overflow = run_bounded_stdout(
+            argv, max(0.5, float(timeout)), cancel=cancel, env=env,
+        )
+        return rc == 0 and not overflow
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return False
+
+
 def ask_agy_acp_usage(command, *, session_id=None, cwd=None, timeout=LIVE_READ_TIMEOUT, cancel=None, env=None):
     """Query `agy acp --stdio` with `/usage` (no model call). Returns `(info_dict, error_reason)`."""
     if cancel is not None and cancel.is_set():
@@ -1128,6 +1241,9 @@ def ask_agy_acp_usage(command, *, session_id=None, cwd=None, timeout=LIVE_READ_T
                     LIVE_PROCS.discard(proc)
     except OSError as exc:
         return None, f"cannot run {safe_exe(argv[0])}: {exc.strerror or exc}"
+    finally:
+        if not session_id and resolved_sid:
+            clean_agy_conversation(command, resolved_sid, env=env)
     if cancel is not None and cancel.is_set():
         return None, "cancelled"
     if timed_out.is_set():

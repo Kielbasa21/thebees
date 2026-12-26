@@ -1062,6 +1062,212 @@ class ReviewFixTest(LiveCase):
         self.assertEqual(parsed["peak_context"], 212450)
         self.assertEqual(saved_ctx, [("conv-123", 212450)])
 
+    def test_clean_agy_conversation_invokes_cli_and_honors_guards_and_opt_out(self):
+        log_path = os.path.join(self.tmp, "clean-argv.log")
+        fake_agy = self.script(
+            "fake-agy-clean",
+            f"#!/usr/bin/env python3\nimport json, sys\nwith open({log_path!r}, 'a') as f:\n    f.write(json.dumps(sys.argv[1:]) + '\\n')\n",
+        )
+        self.assertTrue(usage_live.clean_agy_conversation([fake_agy], "conv-abc-123"))
+        with open(log_path) as f:
+            calls = [json.loads(line) for line in f]
+        self.assertEqual(calls, [["conversations", "clean", "--yes", "conv-abc-123"]])
+
+        # Flag injection, whitespace, empty IDs, and `--` in command are refused without spawning.
+        for bad in ("", "   ", "--all", "a b", "bad\nid", "bad/id", "bad*id", "\ud800"):
+            self.assertFalse(usage_live.clean_agy_conversation([fake_agy], bad))
+        self.assertFalse(usage_live.clean_agy_conversation([fake_agy, "--"], "conv-xyz"))
+
+        with mock.patch.dict(os.environ, {"THEBEES_KEEP_AGY_CONVERSATIONS": "1"}):
+            self.assertFalse(usage_live.clean_agy_conversation([fake_agy], "conv-keep"))
+
+        with open(log_path) as f:
+            calls_after = [json.loads(line) for line in f]
+        self.assertEqual(len(calls_after), 1)
+
+    def test_archive_agy_conversation_posts_update_and_enforces_loopback_and_opt_out(self):
+        import http.server
+
+        received = []
+        status_box = [200]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length).decode("utf-8")
+                received.append({
+                    "path": self.path,
+                    "connect_proto": self.headers.get("Connect-Protocol-Version"),
+                    "csrf": self.headers.get("x-antigravity-csrf-token"),
+                    "content_type": self.headers.get("Content-Type"),
+                    "body": json.loads(body),
+                })
+                self.send_response(status_box[0])
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+
+        env = {"ANTIGRAVITY_LS_ADDRESS": f"127.0.0.1:{port}", "ANTIGRAVITY_CSRF_TOKEN": "tok-secret"}
+        self.assertTrue(usage_live.archive_agy_conversation("conv-arch-1", env=env))
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0], {
+            "path": "/product.v1.ConversationService/UpdateConversation",
+            "connect_proto": "1",
+            "csrf": "tok-secret",
+            "content_type": "application/json",
+            "body": {"conversationId": "conv-arch-1", "annotations": {"archived": True, "tags": ["thebees"]}},
+        })
+
+        # Non-200 fails soft and returns False so callers can fall back to clean.
+        status_box[0] = 500
+        self.assertFalse(usage_live.archive_agy_conversation("conv-arch-2", env=env))
+        self.assertEqual(len(received), 2)
+        status_box[0] = 200
+
+        # Missing env, non-loopback hosts, malformed IPv6, invalid addresses, non-string CSRF, and opt-out never connect.
+        with mock.patch("http.client.HTTPConnection", side_effect=AssertionError("must not open HTTPConnection")):
+            for bad_env in (
+                {},
+                {"ANTIGRAVITY_LS_ADDRESS": f"127.0.0.1:{port}"},
+                {"ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": f"127.0.0.1:{port}", "ANTIGRAVITY_CSRF_TOKEN": 123},
+                {"ANTIGRAVITY_LS_ADDRESS": "example.com:8080", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": "10.0.0.1:8080", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": "[::1", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": "http://[::1", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": "http://::1:8080", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": f"https://127.0.0.1:{port}", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {"ANTIGRAVITY_LS_ADDRESS": f"127.0.0.1:{port}/extra", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+                {**env, "THEBEES_KEEP_AGY_CONVERSATIONS": "1"},
+            ):
+                self.assertFalse(usage_live.archive_agy_conversation("conv-skip", env=bad_env))
+            for bad_sid in ("", "--all", "a b", "bad\nid", "\ud800"):
+                self.assertFalse(usage_live.archive_agy_conversation(bad_sid, env=env))
+        self.assertEqual(len(received), 2)
+
+    def test_ask_agy_acp_usage_cleans_ephemeral_session_but_keeps_resumed_session(self):
+        fake_acp = self.script(
+            "fake-agy-acp-ephemeral",
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    mid, m = msg.get('id'), msg.get('method')\n"
+            "    if m == 'initialize':\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':1}}), flush=True)\n"
+            "    elif m == 'session/new':\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'sessionId':'ephem-999'}}), flush=True)\n"
+            "    elif m == 'session/resume':\n"
+            "        sid = msg['params']['sessionId']\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'sessionId':sid}}), flush=True)\n"
+            "    elif m == 'session/prompt':\n"
+            "        sid = msg['params']['sessionId']\n"
+            "        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,'update':{'sessionUpdate':'usage_update','used':100,'size':1000}}}), flush=True)\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'stopReason':'end_turn'}}), flush=True)\n",
+        )
+        cleaned = []
+        with mock.patch("thebees.usage_live.clean_agy_conversation", side_effect=lambda cmd, sid, **kw: cleaned.append(sid) or True):
+            info_new, err_new = usage_live.ask_agy_acp_usage([fake_acp], cwd=self.tmp, timeout=5.0)
+            info_res, err_res = usage_live.ask_agy_acp_usage([fake_acp], session_id="live-123", cwd=self.tmp, timeout=5.0)
+        self.assertEqual(err_new, "")
+        self.assertEqual(err_res, "")
+        self.assertEqual(info_new["session_id"], "ephem-999")
+        self.assertEqual(info_res["session_id"], "live-123")
+        self.assertEqual(cleaned, ["ephem-999"])
+
+    def test_agy_worker_archives_first_with_clean_fallback_and_handles_readonly_and_writable_lifecycles(self):
+        from thebees import worker
+
+        def make_worker(writes):
+            w = worker.Worker.__new__(worker.Worker)
+            w.room, w.agent, w.key = "r1", "w-agy", "w-agy"
+            w.workspace = self.tmp
+            w.state_dir = self.tmp
+            w.seat = {"kind": "agy", "writes": writes, "command": ["agy"]}
+            w.cold_context_tokens = 0.0
+            w.cold_minutes = 0.0
+            w.cold_rotating = False
+            w.model = "gemini-4-neon"
+            w.r = None
+            w.clear_cold_rotating = lambda: None
+            w.clear_failover_note = lambda: None
+            w.turn_usage = lambda parsed, resumed, save=True: worker.NO_USAGE
+            w.uncounted_compactions = lambda: ({}, None)
+            w.record_usage = lambda *a, **kw: None
+            w.set_state = lambda *a, **kw: None
+            return w
+
+        # When archive succeeds, clean_agy_conversation is NOT called (transcripts stay on disk).
+        archived = []
+        cleaned = []
+        with (
+            mock.patch("thebees.usage_live.archive_agy_conversation", side_effect=lambda sid, **kw: archived.append(sid) or True),
+            mock.patch("thebees.usage_live.clean_agy_conversation", side_effect=lambda cmd, sid, **kw: cleaned.append(sid) or True),
+        ):
+            ro = make_worker(writes=False)
+            ro_out = json.dumps({"conversation_id": "ro-conv-1", "status": "SUCCESS", "response": "ok"})
+            ro.record_turn(ro_out, "")
+            self.assertEqual(ro.session(), "")
+            self.assertEqual(archived, ["ro-conv-1"])
+            self.assertEqual(cleaned, [])
+
+            rw = make_worker(writes=True)
+            rw.record_turn(json.dumps({"conversation_id": "rw-conv-1", "status": "SUCCESS", "response": "ok"}), "")
+            self.assertEqual(rw.session(), "rw-conv-1")
+            self.assertEqual(archived, ["ro-conv-1"])
+
+            # Re-saving the same live session must NOT archive it.
+            rw.save_session("rw-conv-1")
+            self.assertEqual(archived, ["ro-conv-1"])
+
+            rw.save_session("rw-conv-2")
+            self.assertEqual(rw.session(), "rw-conv-2")
+            self.assertEqual(archived, ["ro-conv-1", "rw-conv-1"])
+
+            rw.drop_session()
+            self.assertEqual(rw.session(), "")
+            self.assertEqual(archived, ["ro-conv-1", "rw-conv-1", "rw-conv-2"])
+
+            rw.save_session("rw-conv-3")
+            rw.retire({"body": "done"})
+            self.assertEqual(rw.session(), "")
+            self.assertEqual(archived, ["ro-conv-1", "rw-conv-1", "rw-conv-2", "rw-conv-3"])
+            self.assertEqual(cleaned, [])
+
+        # When archive is unavailable (returns False), falls back to clean_agy_conversation.
+        archived_fb = []
+        cleaned_fb = []
+        with (
+            mock.patch("thebees.usage_live.archive_agy_conversation", side_effect=lambda sid, **kw: archived_fb.append(sid) or False),
+            mock.patch("thebees.usage_live.clean_agy_conversation", side_effect=lambda cmd, sid, **kw: cleaned_fb.append(sid) or True),
+        ):
+            ro2 = make_worker(writes=False)
+            ro2.record_turn(json.dumps({"conversation_id": "ro-fb-1", "status": "SUCCESS", "response": "ok"}), "")
+            self.assertEqual(archived_fb, ["ro-fb-1"])
+            self.assertEqual(cleaned_fb, ["ro-fb-1"])
+
+
+        # Read-only agy wake 2+ must NOT inject the lost-session catch-up prompt.
+        ro3 = make_worker(writes=False)
+        seen_prompts = []
+        ro3.cold_rotation_reason = lambda *a, **kw: None
+        ro3.read_failover_note = lambda: ""
+        ro3.has_earlier_turns = lambda: True
+        ro3.catch_up_note = lambda msg: f"CATCHUP: {msg}"
+        ro3.memory_note = lambda *a, **kw: "MEM"
+        ro3.invoke = lambda prompt, sid: seen_prompts.append((prompt, sid)) or mock.Mock(returncode=0, stderr="")
+        ro3.run_seat("review this diff")
+        self.assertEqual(seen_prompts, [("review this diff", "")])
+
 
 if __name__ == "__main__":
     unittest.main()

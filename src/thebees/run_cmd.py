@@ -21,7 +21,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 
-from thebees import blocks, headroom, isolate, lenses, local, review_gate, spawn, staging, store, worker
+from thebees import blocks, headroom, isolate, lenses, local, review_gate, spawn, staging, store, usage_live, worker
 from thebees import config as thebees_config
 
 READONLY_KINDS = ("claude", "codex", "agy")
@@ -856,6 +856,8 @@ def invoke_oneshot(
         duration = round(time.monotonic() - started, 2)
 
     parsed = worker.parse_output(stdout) if seat["kind"] != "cmd" else {"text": stdout}
+    if seat["kind"] == "agy" and parsed.get("session"):
+        usage_live.clean_agy_conversation(list(seat.get("command") or ["agy"]), parsed["session"], env=env)
     block_kind = None
     if code != 0 and not timed_out and not stopped_by_poll:
         block_kind = _record_block_if_fatal(

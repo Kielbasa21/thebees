@@ -9,7 +9,7 @@ override. A seat with no data scores null. Each seat reads a meter, chosen by `m
            refreshed live with `claude -p /usage` when older than refresh_minutes
   codex    the newest rate_limits in $CODEX_HOME/sessions, refreshed live with `codex app-server`
            when older than refresh_minutes
-  agy      `agy -p /usage --output-format json` (with `/quota` TSV fallback), cached for five minutes
+  agy      `agy usage --json` (with `-p /usage` and `-p /quota` fallbacks), cached for five minutes
   command  {command: [...]} prints one JSON number, null, "throttled" or "reserved"
 
 Local seats (`local: true`) score by free slots instead; see thebees.local.
@@ -627,8 +627,21 @@ def read_best_cached_text(cache, now):
     return text, age
 
 
+def _agy_json_conversation_id(stdout):
+    """Return the non-empty `conversation_id` from an `agy` JSON envelope, or ''."""
+    stripped = stdout.lstrip()
+    if not stripped.startswith("{"):
+        return ""
+    try:
+        obj = json.loads(stripped)
+    except ValueError:
+        return ""
+    cid = obj.get("conversation_id") if isinstance(obj, dict) else None
+    return cid.strip() if isinstance(cid, str) else ""
+
+
 def _is_valid_agy_quota_output(stdout):
-    """True when `stdout` is either `agy -p /usage --output-format json` JSON or legacy TSV quota text."""
+    """True when `stdout` is either `agy usage --json` / `-p /usage --output-format json` JSON or legacy TSV quota text."""
     stripped = stdout.lstrip()
     if stripped.startswith("{"):
         try:
@@ -728,11 +741,11 @@ def _agy_quota_reading(command, now, *, max_age=AGY_CACHE_SECS, allow_live=True,
                 return old_text, old_age, f"live refresh failed recently; remembered for {AGY_FAIL_SECS}s", "failed", old_ts
             return "", 0, "", "failed", None
 
-        def _should_fallback_to_quota(rc, out):
+        def _should_fallback_to_quota(rc, out, err=""):
             if rc == 0:
                 return True
-            low = out.lower()
-            return any(tok in low for tok in ("unknown command", "/usage", "output-format", "flag provided"))
+            low = f"{out}\n{err}".lower()
+            return any(tok in low for tok in ("unknown command", "unexpected argument", "unknown flag", "usage", "output-format", "flag provided"))
 
         def fetch(fallback_text, fallback_age, fallback_ts):
             if cancel is not None and cancel.is_set():
@@ -741,7 +754,12 @@ def _agy_quota_reading(command, now, *, max_age=AGY_CACHE_SECS, allow_live=True,
             overflow = False
             returncode = 1
             deadline = time.monotonic() + AGY_TIMEOUT
-            for idx, args in enumerate((("-p", "/usage", "--output-format", "json"), ("-p", "/quota"))):
+            attempts = (
+                ("usage", "--json"),
+                ("-p", "/usage", "--output-format", "json"),
+                ("-p", "/quota"),
+            )
+            for idx, args in enumerate(attempts):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     if cancel is not None and cancel.is_set():
@@ -750,11 +768,16 @@ def _agy_quota_reading(command, now, *, max_age=AGY_CACHE_SECS, allow_live=True,
                     if fallback_text:
                         return fallback_text, fallback_age, "live refresh failed; keeping cached reading", "failed", fallback_ts
                     return "", 0, "", "failed", None
+                stderr_text = ""
                 try:
                     with tempfile.TemporaryDirectory() as folder:
-                        returncode, stdout, overflow = usage_live.run_bounded_stdout(
-                            [*command, *args], rem, max_bytes=usage_live.MAX_LIVE_STDOUT, cancel=cancel, cwd=folder,
-                        )
+                        err_path = os.path.join(folder, "stderr.log")
+                        with open(err_path, "wb") as err_file:
+                            returncode, stdout, overflow = usage_live.run_bounded_stdout(
+                                [*command, *args], rem, max_bytes=usage_live.MAX_LIVE_STDOUT, cancel=cancel, stderr=err_file, cwd=folder,
+                            )
+                        with open(err_path, "rb") as err_file:
+                            stderr_text = err_file.read(4096).decode("utf-8", errors="replace")
                 except (OSError, subprocess.TimeoutExpired):
                     if cancel is not None and cancel.is_set():
                         return fallback_text, fallback_age, "", "cancelled", fallback_ts
@@ -762,6 +785,16 @@ def _agy_quota_reading(command, now, *, max_age=AGY_CACHE_SECS, allow_live=True,
                     if fallback_text:
                         return fallback_text, fallback_age, "live refresh failed; keeping cached reading", "failed", fallback_ts
                     return "", 0, "", "failed", None
+                if args[0] == "-p":
+                    cid = _agy_json_conversation_id(stdout)
+                    rem_clean = deadline - time.monotonic()
+                    if cid and rem_clean > 0.25 and not (cancel is not None and cancel.is_set()):
+                        usage_live.clean_agy_conversation(
+                            command,
+                            cid,
+                            timeout=min(2.0, rem_clean),
+                            cancel=cancel,
+                        )
                 if cancel is not None and cancel.is_set():
                     return fallback_text, fallback_age, "", "cancelled", fallback_ts
                 if overflow:
@@ -770,7 +803,7 @@ def _agy_quota_reading(command, now, *, max_age=AGY_CACHE_SECS, allow_live=True,
                     return (fallback_text, fallback_age, msg, "failed", fallback_ts) if fallback_text else ("", 0, msg, "failed", None)
                 if returncode == 0 and _is_valid_agy_quota_output(stdout):
                     break
-                if idx == 0 and not _should_fallback_to_quota(returncode, stdout):
+                if idx < len(attempts) - 1 and not _should_fallback_to_quota(returncode, stdout, stderr_text):
                     break
             if returncode or not _is_valid_agy_quota_output(stdout):
                 remember_failure(failed)
