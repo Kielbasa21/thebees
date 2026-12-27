@@ -1665,6 +1665,9 @@ def build_parser():
         "--confirm-timeout", type=float, default=60.0,
         help="seconds to wait for the respawned worker to report ready (default: 60)",
     )
+    options.add_argument(
+        "--workspace", help="override the worker's recorded workspace directory",
+    )
 
     options = command("verdicts", "show verifier verdicts and quorum status for a commit or plan")
     options.add_argument("--sha", help="commit SHA (7-40 hex chars) or plan target id")
@@ -1732,6 +1735,13 @@ def build_parser():
     options.add_argument("view", choices=VIEWS)
     options.add_argument("--archive", type=store.archive_id, help="open one archived room read-only (<room>:<epoch-ms>)")
     options.add_argument("--bell", action="store_true", help="ring terminal bell on questions, worker alerts, and done")
+    options = command("office", "install, uninstall, or launch the optional 3D walkable office addon")
+    options.add_argument("office_action", nargs="?", choices=("install", "uninstall"), default=None,
+                         help="install or uninstall the optional 3D office addon (omit to install if needed and launch)")
+    options.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    options.add_argument("--port", type=int, default=8766, help="bind port (default: 8766; falls back if busy)")
+    options.add_argument("--demo", action="store_true", help="start on an interactive 3-room demo floor")
+    options.add_argument("--no-open", action="store_true", help="print the URL without opening a browser tab")
     options = command("rates", "list model prices per token, lowest first (no Redis needed)")
     options.add_argument("--role", help="only models in this role's band")
     options = command("ratings", "fetch benchmark ratings into your private ratings file (no Redis needed)")
@@ -1828,7 +1838,7 @@ split_tee_command = split_tail_command
 def _uses_room(args):
     if args.cmd in (
         "doctor", "gc", "init", "selfupdate", "self-update", "rates", "ratings",
-        "rooms", "board", "view", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
+        "rooms", "board", "view", "office", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
     ):
         return False
     if args.cmd == "panel" and getattr(args, "panel_action", None) == "check":
@@ -1920,7 +1930,7 @@ def main(argv=None):
     if error := _worker_scope_error(args):
         print(f"thebees {args.cmd}: {error}", file=sys.stderr)
         return 2
-    if args.cmd in ("stop", "done"):
+    if args.cmd in ("stop", "done", "office"):
         from thebees import spawn
         if (refused := spawn.refuse_if_worker(args.cmd)) is not None:
             return refused
@@ -1984,6 +1994,9 @@ def main(argv=None):
             return refused
         from thebees import board
         return board.run_board(args)
+    if args.cmd == "office":
+        from thebees import office_addon
+        return office_addon.run_office_command(args)
 
     try:
         r = store.connect(args.url)
