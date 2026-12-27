@@ -29,6 +29,92 @@ function truncate(str, max) {
   return str.length > max ? `${str.slice(0, max - 1)}…` : str;
 }
 
+const _SIGN_CACHE = new Map();
+const _OPEN_SEAT_CACHE = new Map();
+const _PENDING_DISPLAYS = new Set();
+
+export function flushDisplayQueue(cameraPos, maxPerFrame = 2) {
+  if (_PENDING_DISPLAYS.size === 0) return 0;
+  let flushed = 0;
+  while (flushed < maxPerFrame && _PENDING_DISPLAYS.size > 0) {
+    let best = null;
+    let bestDistSq = Infinity;
+    for (const disp of _PENDING_DISPLAYS) {
+      let d2 = 0;
+      if (cameraPos && disp.worldPos) {
+        const dx = disp.worldPos.x - cameraPos.x;
+        const dz = disp.worldPos.z - cameraPos.z;
+        d2 = dx * dx + dz * dz;
+      }
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        best = disp;
+      }
+    }
+    if (!best) break;
+    _PENDING_DISPLAYS.delete(best);
+    best._flushNow();
+    flushed++;
+  }
+  return flushed;
+}
+
+export function clearDisplayQueue(keep = null) {
+  if (!keep) {
+    _PENDING_DISPLAYS.clear();
+    return;
+  }
+  const keepSet = keep instanceof Set ? keep : new Set(Array.isArray(keep) ? keep : [keep]);
+  for (const disp of [..._PENDING_DISPLAYS]) {
+    if (!keepSet.has(disp)) _PENDING_DISPLAYS.delete(disp);
+  }
+}
+
+export function drawSign(ctx, x, y, width, height, text, {
+  bg = "#1b2434",
+  fg = "#f4f7fb",
+  accent = null,
+  subtext = "",
+} = {}) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, height);
+  ctx.clip();
+
+  ctx.fillStyle = bg;
+  ctx.fillRect(x, y, width, height);
+
+  if (accent) {
+    ctx.fillStyle = accent;
+    ctx.fillRect(x, y, Math.max(8, Math.round(width * 0.024)), height);
+  }
+
+  ctx.strokeStyle = "rgba(255,255,255,0.16)";
+  ctx.lineWidth = Math.max(2, Math.round(height * 0.025));
+  const half = ctx.lineWidth / 2;
+  ctx.strokeRect(x + half, y + half, width - ctx.lineWidth, height - ctx.lineWidth);
+
+  ctx.fillStyle = fg;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const label = truncate(String(text || ""), 34);
+  let mainSize = subtext ? Math.round(height * 0.37) : Math.round(height * 0.45);
+  ctx.font = `700 ${mainSize}px "SF Pro Display", "Inter", system-ui, sans-serif`;
+  const maxTextW = width - Math.max(28, Math.round(width * 0.08));
+  while (mainSize > 12 && ctx.measureText(label).width > maxTextW) {
+    mainSize -= 1;
+    ctx.font = `700 ${mainSize}px "SF Pro Display", "Inter", system-ui, sans-serif`;
+  }
+  ctx.fillText(label, x + width / 2, y + (subtext ? height * 0.39 : height * 0.52));
+
+  if (subtext) {
+    ctx.fillStyle = "rgba(210, 224, 245, 0.80)";
+    ctx.font = `500 ${Math.max(10, Math.round(height * 0.21))}px "SF Mono", ui-monospace, monospace`;
+    ctx.fillText(truncate(String(subtext), 40), x + width / 2, y + height * 0.74);
+  }
+  ctx.restore();
+}
+
 export function createSignTexture(text, {
   bg = "#1b2434",
   fg = "#f4f7fb",
@@ -37,102 +123,61 @@ export function createSignTexture(text, {
   width = 512,
   height = 112,
 } = {}) {
+  const cacheKey = `${text}|${bg}|${fg}|${accent || ""}|${subtext}|${width}x${height}`;
+  const cached = _SIGN_CACHE.get(cacheKey);
+  if (cached) return cached;
+
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d");
-
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, width, height);
-
-  if (accent) {
-    ctx.fillStyle = accent;
-    ctx.fillRect(0, 0, 12, height);
-  }
-
-  ctx.strokeStyle = "rgba(255,255,255,0.14)";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(1.5, 1.5, width - 3, height - 3);
-
-  ctx.fillStyle = fg;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const label = truncate(text, 34);
-  let mainSize = subtext ? Math.round(height * 0.38) : Math.round(height * 0.46);
-  ctx.font = `700 ${mainSize}px "SF Pro Display", "Inter", system-ui, sans-serif`;
-  const maxTextW = width - 48;
-  while (mainSize > 16 && ctx.measureText(label).width > maxTextW) {
-    mainSize -= 2;
-    ctx.font = `700 ${mainSize}px "SF Pro Display", "Inter", system-ui, sans-serif`;
-  }
-  ctx.fillText(label, width / 2, subtext ? height * 0.39 : height * 0.52);
-
-  if (subtext) {
-    ctx.fillStyle = "rgba(210, 224, 245, 0.78)";
-    ctx.font = `500 ${Math.round(height * 0.2)}px "SF Mono", ui-monospace, monospace`;
-    ctx.fillText(truncate(subtext, 40), width / 2, height * 0.74);
-  }
+  drawSign(canvas.getContext("2d"), 0, 0, width, height, text, { bg, fg, accent, subtext });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-export function createCarpetTexture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext("2d");
-  // Iconic Severance / Studio Hub cool periwinkle-blue carpet
-  ctx.fillStyle = "#5c78e4";
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Subtle velvety woven fiber speckle (hash-scattered to avoid diagonal moiré)
-  let h = 2166136261;
-  for (let i = 0; i < 6000; i++) {
-    h = Math.imul(h ^ i, 16777619) >>> 0;
-    const x = h & 255;
-    const y = (h >>> 8) & 255;
-    ctx.fillStyle = (h & 512) ? "rgba(255,255,255,0.035)" : "rgba(18,32,88,0.045)";
-    ctx.fillRect(x, y, 2, 2);
-  }
-  ctx.strokeStyle = "rgba(25, 42, 110, 0.10)";
-  ctx.lineWidth = 1;
-  ctx.strokeRect(0.5, 0.5, 255, 255);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(22, 22);
   tex.anisotropy = 8;
+  if (_SIGN_CACHE.size < 256) {
+    tex.userData.shared = true;
+    _SIGN_CACHE.set(cacheKey, tex);
+  }
   return tex;
 }
 
-export function createWallPanelTexture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#eef2f7";
-  ctx.fillRect(0, 0, 256, 256);
+class QueuedDisplay {
+  constructor(width, height, worldPos = null) {
+    this.canvas = document.createElement("canvas");
+    this.canvas.width = width;
+    this.canvas.height = height;
+    this.ctx = this.canvas.getContext("2d");
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.texture.generateMipmaps = false;
+    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.magFilter = THREE.LinearFilter;
+    this.texture.anisotropy = 8;
+    this.worldPos = worldPos;
+    this._paintedSig = "";
+    this._pending = null;
+  }
 
-  // Vertical architectural seam lines (Severance modular panels)
-  ctx.fillStyle = "#d5dde9";
-  ctx.fillRect(0, 0, 3, 256);
-  ctx.fillRect(128, 0, 2, 256);
-  // Baseboard shadow stripe near bottom
-  ctx.fillStyle = "#cfd8e6";
-  ctx.fillRect(0, 236, 256, 20);
-  ctx.fillStyle = "#b8c4d6";
-  ctx.fillRect(0, 234, 256, 2);
+  _enqueue(sig, payload, immediate) {
+    if (sig === this._paintedSig && !this._pending) return;
+    this._pending = { sig, payload };
+    if (immediate) {
+      _PENDING_DISPLAYS.delete(this);
+      this._flushNow();
+    } else {
+      _PENDING_DISPLAYS.add(this);
+    }
+  }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  return tex;
+  _flushNow() {
+    if (!this._pending) return;
+    const { sig, payload } = this._pending;
+    this._pending = null;
+    this._paint(payload);
+    this._paintedSig = sig;
+    this.texture.needsUpdate = true;
+  }
 }
 
 const MODEL_BADGE = {
@@ -172,23 +217,19 @@ function fmtCompactTok(n) {
   return String(n);
 }
 
-export class WorkerMonitorDisplay {
-  constructor() {
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = 1024;
-    this.canvas.height = 640;
-    this.ctx = this.canvas.getContext("2d");
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 8;
-    this._lastSig = "";
+export class WorkerMonitorDisplay extends QueuedDisplay {
+  constructor(worldPos = null) {
+    super(1024, 640, worldPos);
   }
 
-  update(room, member) {
+  update(room, member, { immediate = false } = {}) {
     const tail = member.log_tail || [];
-    const sig = `${room.ultra}|${member.state}|${member.doing}|${member.failure_reason || ""}|${member.cost_usd}|${member.input_tokens}|${member.output_tokens}|${member.verdict?.status || ""}|${member.verdict?.sha || ""}|${member.verdict?.body || ""}|${tail.slice(-12).join("\n")}`;
-    if (sig === this._lastSig) return;
-    this._lastSig = sig;
+    const sig = `${room.ultra}|${member.state}|${member.doing}|${member.failure_reason || ""}|${member.cost_usd}|${member.input_tokens}|${member.output_tokens}|${member.verdict?.status || ""}|${member.verdict?.sha || ""}|${member.verdict?.body || ""}|${tail.slice(-18).join("\n")}`;
+    this._enqueue(sig, [room, member], immediate);
+  }
+
+  _paint([room, member]) {
+    const tail = member.log_tail || [];
 
     const ctx = this.ctx;
     const W = this.canvas.width;
@@ -326,24 +367,22 @@ export class WorkerMonitorDisplay {
   }
 }
 
-export class BayShowcaseDisplay {
-  constructor() {
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = 1024;
-    this.canvas.height = 512;
-    this.ctx = this.canvas.getContext("2d");
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 4;
-    this._lastSig = "";
+export class BayShowcaseDisplay extends QueuedDisplay {
+  constructor(worldPos = null) {
+    super(1024, 512, worldPos);
   }
 
-  update(room) {
+  update(room, { immediate = false } = {}) {
     const posts = room.posts || [];
     const lastPost = posts[posts.length - 1];
-    const sig = `${room.title}|${room.goal}|${room.ultra}|${room.cost_usd}|${JSON.stringify(room.counts)}|${JSON.stringify(room.verdicts)}|${lastPost?.id || ""}`;
-    if (sig === this._lastSig) return;
-    this._lastSig = sig;
+    const c = room.counts || {};
+    const v = room.verdicts || {};
+    const sig = `${room.title}|${room.goal}|${room.ultra}|${room.cost_usd}|${c.working || 0}:${c.waiting || 0}:${c.blocked || 0}|${v.pass || 0}:${v.total || 0}|${lastPost?.id || ""}`;
+    this._enqueue(sig, room, immediate);
+  }
+
+  _paint(room) {
+    const posts = room.posts || [];
 
     const ctx = this.ctx;
     const W = this.canvas.width;
@@ -460,22 +499,19 @@ export class BayShowcaseDisplay {
   }
 }
 
-export class HeadroomTvDisplay {
-  constructor() {
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = 1024;
-    this.canvas.height = 512;
-    this.ctx = this.canvas.getContext("2d");
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 4;
-    this._lastSig = "";
+export class HeadroomTvDisplay extends QueuedDisplay {
+  constructor(worldPos = null) {
+    super(1024, 512, worldPos);
   }
 
-  update(headroom, totals) {
-    const sig = JSON.stringify({ headroom, totals });
-    if (sig === this._lastSig) return;
-    this._lastSig = sig;
+  update(headroom, totals, { immediate = false } = {}) {
+    const accts = (headroom && headroom.accounts) || [];
+    const acctSig = accts.map((a) => `${a.name}:${a.score}:${a.pct_5h}:${a.pct_7d}:${a.blocked ? 1 : 0}`).join("|");
+    const sig = `${totals?.working || 0}|${totals?.cost_usd || 0}|${acctSig}`;
+    this._enqueue(sig, [headroom, totals], immediate);
+  }
+
+  _paint([headroom, totals]) {
 
     const ctx = this.ctx;
     const W = this.canvas.width;
@@ -561,6 +597,10 @@ export class HeadroomTvDisplay {
 }
 
 export function createOpenSeatTexture(roomTitle) {
+  const key = String(roomTitle || "ROOM").toUpperCase();
+  const cached = _OPEN_SEAT_CACHE.get(key);
+  if (cached) return cached;
+
   const canvas = document.createElement("canvas");
   canvas.width = 512;
   canvas.height = 320;
@@ -585,7 +625,7 @@ export function createOpenSeatTexture(roomTitle) {
 
   ctx.fillStyle = "#e2f5f8";
   ctx.font = `600 18px "SF Mono", ui-monospace, monospace`;
-  ctx.fillText(truncate((roomTitle || "ROOM").toUpperCase(), 26), 256, 158);
+  ctx.fillText(truncate(key, 26), 256, 158);
 
   roundRect(ctx, 118, 194, 276, 48, 10);
   ctx.fillStyle = "#14b8a6";
@@ -596,27 +636,27 @@ export function createOpenSeatTexture(roomTitle) {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
+  if (_OPEN_SEAT_CACHE.size < 64) {
+    tex.userData.shared = true;
+    _OPEN_SEAT_CACHE.set(key, tex);
+  }
   return tex;
 }
 
-export class KanbanWhiteboardDisplay {
-  constructor() {
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = 1024;
-    this.canvas.height = 576;
-    this.ctx = this.canvas.getContext("2d");
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 4;
-    this._lastSig = "";
+export class KanbanWhiteboardDisplay extends QueuedDisplay {
+  constructor(worldPos = null) {
+    super(1024, 576, worldPos);
   }
 
-  update(room) {
+  update(room, { immediate = false } = {}) {
     const members = room.members || [];
-    const sig = `${room.title}|${members.map((m) => `${m.agent}:${m.state}:${m.verdict?.status || ""}:${m.attention?.kind || ""}`).join("|")}`;
-    if (sig === this._lastSig) return;
-    this._lastSig = sig;
+    const sig = `${room.title}|${members.map((m) => `${m.agent}:${m.state}:${m.doing || ""}:${m.failure_reason || ""}:${m.verdict?.status || ""}:${m.verdict?.sha || ""}:${m.attention?.kind || ""}:${m.attention?.label || ""}`).join("|")}`;
+    this._enqueue(sig, room, immediate);
+  }
+
+  _paint(room) {
+    const members = room.members || [];
 
     const ctx = this.ctx;
     const W = this.canvas.width;
