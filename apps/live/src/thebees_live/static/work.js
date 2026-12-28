@@ -14,6 +14,13 @@ try {
   plan.room = localStorage.getItem('thebees.planning')
 } catch { /* Storage is blocked: start with the first room that has work. */ }
 
+// Statuses left out of the board's group counts.
+let uncounted = []
+try {
+  const saved = JSON.parse(localStorage.getItem('thebees.board'))
+  if (Array.isArray(saved)) uncounted = saved
+} catch { /* Storage is blocked or damaged: count every status. */ }
+
 function roomNames() {
   const names = [...state.resources.rooms.map(r => r.room).filter(name => name !== state.settings.desk_room),
     ...state.settings.tracked_rooms, ...state.tickets.map(t => t.room), ...state.chats.map(c => c.room)]
@@ -289,7 +296,21 @@ function column([status, label], filters) {
 export function board() {
   const groups = el('div')
   const tracker = assistant('tracker')
-  const sidebar = el('aside', '', row(el('h3', '', 'Groups'),
+  const counted = el('fieldset', 'filter', ...Object.entries(statuses).map(([status, label]) => {
+    const check = input('Count ' + label, 'checkbox')
+    check.checked = !uncounted.includes(status)
+    check.onchange = () => {
+      uncounted = uncounted.filter(s => s !== status)
+      if (!check.checked) uncounted.push(status)
+      try {
+        localStorage.setItem('thebees.board', JSON.stringify(uncounted))
+      } catch { /* The choice still holds until the page reloads. */ }
+      view.update()
+    }
+    return el('label', 'row', check, label)
+  }))
+  counted.setAttribute('aria-label', 'Statuses to count')
+  const sidebar = el('aside', '', el('h3', '', 'Count tickets in'), counted, row(el('h3', '', 'Groups'),
     button('+', () => editor('group'), 'plain', 'Add group')), groups, tracker)
   const search = input('Search tickets', 'search')
   const owner = select('Assignee', [])
@@ -303,8 +324,7 @@ export function board() {
   view.update = () => {
     const categories = new Map(state.groups.map(g => [g.id, g]))
     if (group && !categories.has(group)) group = null
-    const all = [{ id: null, name: 'All tickets', ticket_count: state.tickets.length },
-      { ...ungrouped, ticket_count: state.tickets.filter(t => !t.group).length }, ...state.groups]
+    const all = [{ id: null, name: 'All tickets' }, ungrouped, ...state.groups]
     const current = all.find(g => g.id === group)
     heading.textContent = current.name
     about.textContent = current.description || ''
@@ -319,7 +339,8 @@ export function board() {
         return ['ticket_update', { id: dragging, fields: { group: id } }]
       })
       const { update } = line
-      line.update = g => update(g, g.ticket_count, group === id)
+      line.update = g => update(g, state.tickets.filter(t => !uncounted.includes(t.status)
+        && (id === null || t.group === id)).length, group === id)
       return line
     })
     tracker.update()
