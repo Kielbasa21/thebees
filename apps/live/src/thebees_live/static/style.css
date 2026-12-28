@@ -191,6 +191,7 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .pane { overflow: auto }
 .filter { border: 0; padding: 0; margin: 8px 0 0 }
 .board aside > h3 { padding: 0 5px }
+.board aside > .filter { margin-bottom: 18px }
 .filter label { cursor: pointer; padding: 7px 5px; border-radius: 5px; color: var(--ink) }
 .filter label:hover { background: var(--hover) }
 .filter input:first-child { margin-left: 0 }
@@ -233,7 +234,7 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
   .chat aside { max-height: 18dvh }
   .monitor { padding: 12px }
   .pane { flex: 1 }
-  .filter { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 0 }
+  .filter, .board aside > .filter { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 0 }
   .recent article { flex-wrap: wrap; row-gap: 0 }
   .recent article > .muted { display: none }
   .recent .row code { flex: 1 1 0; max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
