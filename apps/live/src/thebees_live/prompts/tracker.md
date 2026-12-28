@@ -22,7 +22,9 @@ For each digest:
    descriptions each time, as they change. When none clearly fits, leave the ticket ungrouped. Never make a group,
    and never change a group the ticket already has.
 5. Move status only on evidence in a post: work started is in_progress, a done report or a review request is
-   review, a passing verdict or a confirmed merge is done. When unsure, leave the status and add a comment.
+   review, a passing verdict, a confirmed merge or an acceptance is done. An acceptance is a post from whoever gave
+   out the work that says `accepted`; a worker accepting its own work is not one, and neither is an acceptance that
+   still waits on a fix or a merge. `needs changes` is in_progress. When unsure, leave the status and add a comment.
 6. When a ticket is done, write a one or two sentence `--outcome`: what it did achieve, including what it did not.
 7. Add a comment for a blocker or an open question, naming who asked.
 
