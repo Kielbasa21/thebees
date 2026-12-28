@@ -50,7 +50,11 @@ const rooms = ['runtime', 'live-web'].map((room, i) => ({
     doing: ['Reviewing changes', 'Needs a decision on retention', 'Running tests', 'Waiting for review'][j],
     present: true, groups: [], turns: 12, tokens_in: 18400, tokens_out: 3120, tokens_cached: 10000,
     cost_usd: 1.05, cost_estimated: true, verified: false, failure_reason: ''
-  })),
+  })).concat({
+    agent: 'birch', role: 'worker', track: 'Implementation', harness: 'codex', model: 'GPT-6', state: 'retired',
+    doing: 'Finished the first draft', present: false, groups: [], turns: 9, tokens_in: 9000, tokens_out: 1400,
+    tokens_cached: 4000, cost_usd: 0, cost_estimated: true, verified: true, failure_reason: ''
+  }),
   recent_posts: ['Should we retain drafts after a restart?', 'Unit tests passed.'].map((body, j) => ({
     id: String(j), ts_ms: now - (3 - j) * 60000, from: agents[j + 1], to: 'atlas', cc: [],
     kind: j ? 'done' : 'question', topic: '', status: '', body
