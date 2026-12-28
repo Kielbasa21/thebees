@@ -155,8 +155,9 @@ export function resources() {
   filter.setAttribute('aria-label', 'Rooms to show')
   const rooms = el('div')
   const archive = el('div')
-  const view = el('div', 'monitor', totals, el('h3', '', 'Seat quotas'), seats, el('h3', '', 'Rooms'), filter, rooms,
-    el('h3', '', 'Archived rooms'), archive)
+  const view = el('div', 'board', el('aside', '', el('h3', '', 'Rooms'), filter),
+    el('div', 'pane', el('div', 'monitor', totals, el('h3', '', 'Seat quotas'), seats, el('h3', '', 'Active rooms'), rooms,
+      el('h3', '', 'Archived rooms'), archive)))
   view.update = () => {
     const r = state.resources
     const t = r.totals
