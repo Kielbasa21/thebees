@@ -19,6 +19,28 @@ function storage(label, used, total) {
     muted(used == null || !total ? 'Unknown' : gb(used) + ' / ' + gb(total) + ' GiB used')),
   meter(used, total, label))
 }
+const minutes = (from, to) => {
+  const n = Math.floor(((to ? new Date(to) : new Date()) - new Date(from)) / 60000)
+  return n < 1 ? 'under 1 min' : n < 60 ? n + ' min' : Math.floor(n / 60) + ' h ' + n % 60 + ' min'
+}
+const jobTimes = {
+  running: j => 'for ' + minutes(j.started),
+  waiting: j => 'for ' + minutes(j.created),
+  done: j => 'in ' + minutes(j.started, j.ended) + ' · ' + time(j.ended),
+  failed: j => 'exit ' + j.exit_code + ' after ' + minutes(j.started, j.ended) + ' · ' + time(j.ended),
+  cancelled: j => time(j.ended),
+  lost: j => 'stopped reporting' + (j.ended ? ' · ' + time(j.ended) : '')
+}
+function jobRow(j) {
+  const state = el('b', { failed: 'danger', lost: 'danger', running: 'ok' }[j.state] || '', j.state)
+  const title = el('span', '', j.title)
+  title.title = j.folder
+  return el('div', 'job', state, muted(j.kind), title,
+    muted([j.room, j.agent, j.ticket].filter(Boolean).join(' · ') || '—'), muted(jobTimes[j.state]?.(j) ?? ''))
+}
+function jobList(label, jobs, none) {
+  return [el('h3', '', label), ...(jobs.length ? jobs.map(jobRow) : [muted(none)])]
+}
 export function machines() {
   const view = el('div', 'monitor')
   view.update = () => list(view, state.machines, m => m.id, () => changed(el('section', 'machine'), m => [
@@ -30,7 +52,9 @@ export function machines() {
       stat('Uptime', m.uptime_s == null ? null : Math.floor(m.uptime_s / 3600) + 'h ' +
         Math.floor(m.uptime_s % 3600 / 60) + 'm')),
     storage('Memory', m.memory_used_bytes, m.memory_bytes),
-    storage('Disk', m.disk_free == null ? null : m.disk_total - m.disk_free, m.disk_total)
+    storage('Disk', m.disk_free == null ? null : m.disk_total - m.disk_free, m.disk_total),
+    ...(m.jobs ? [...jobList('Jobs', m.jobs.active, 'Nothing running or waiting'),
+      ...(m.jobs.recent.length ? jobList('Recently finished', m.jobs.recent) : [])] : [])
   ]), 'No machines reporting')
   return view
 }

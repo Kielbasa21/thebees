@@ -19,6 +19,11 @@ The board and planning share one set of groups. Each has a short description of 
 tracker and planner read to choose a group for a ticket. Planning shows one room at a time: its groups, chats and
 tickets.
 
+## Jobs
+
+The Machines tab lists the builds, tests and measurements that agents run with `thebees job run`: what is running and
+for how long, what is waiting, and the last 20 that finished. Only titles are shown, never commands.
+
 ## Access
 
 The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the

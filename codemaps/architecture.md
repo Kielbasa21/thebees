@@ -33,6 +33,7 @@ Redis Streams, verifier panels, and Textual UI (`Python >=3.10`; CLI entry `src/
 | TUI picker and board | `src/thebees/board.py::ThebeesApp`, `PickerScreen`, `BoardScreen`, `src/thebees/hive.py` | `board.md` |
 | Optional 3D office addon | `src/thebees/office_addon.py::run_office_command`, `apps/office/src/thebees_office/server.py::run_office`, `state.py::build_live_snapshot` | `cli.md` |
 | Tickets, plan chats, & live addon | `src/thebees/tickets.py`, `src/thebees/live_addon.py::run_live_command` (shares installer with `office_addon.py`) | `store.md`, `cli.md` |
+| Machine jobs & queue | `src/thebees/jobs.py::run`, `ahead_of`, `snapshot` | `store.md`, `cli.md` |
 | Init & self-update | `src/thebees/setup.py::run_init`, `src/thebees/selfupdate.py::run`, `src/thebees/swarm_alias.py::install_swarm_alias` | `cli.md` |
 | GC, build cache, Codex rule | `src/thebees/gc.py::run_gc`, `src/thebees/build_cache.py::env_for_workspace`, `src/thebees/codex_rule.py` | `cli.md` |
 

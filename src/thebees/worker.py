@@ -30,7 +30,7 @@ import uuid
 
 from thebees import config as thebees_config
 from thebees import spawn as thebees_spawn
-from thebees import blocks, build_cache, headroom, isolate, local, panel, rates, store, transcript, usage_live
+from thebees import blocks, build_cache, headroom, isolate, jobs, local, panel, rates, store, transcript, usage_live
 
 AUTO = "auto"
 ECHO = store.ECHO
@@ -55,6 +55,13 @@ STDOUT_WORKER_PROMPT = (
     "- Number the items in one complete post and say what you need back.\n"
     "- If no reply is needed, output only `NO_REPLY`.\n"
     "- Stay inside your brief."
+)
+JOB_GUIDE = (
+    "- Run builds, test suites, measurements and other commands that take over about a minute as "
+    "`thebees job run --kind build|test|measure|other --title \"<what it does>\" [--ticket ID] -- <command>`, unless your "
+    "brief names another build script. Every agent on this machine shares its queue, so the command may wait first: "
+    "give it a long timeout. Use `measure` for timings, it runs alone. The title is shown to everyone: no secrets. "
+    "Run quick commands and servers directly."
 )
 SNAPSHOT_LIMIT = 60_000
 RELOAD = object()
@@ -1520,6 +1527,8 @@ class Worker:
         role = self._member_role()
         is_readonly = thebees_config.is_readonly_role(getattr(self, "cfg", None), role)
         if not is_readonly:
+            if not self.replies_on_stdout():
+                rendered = f"{rendered}\n{JOB_GUIDE}"
             rubric = default_writer_rubric().strip()
             if rubric:
                 rendered = f"{rendered}\n\n{rubric}"
@@ -2389,6 +2398,12 @@ def is_silent_reply(text):
 
 # ---- seats: (worker, prompt, session_id) -> (argv, stdin, env) ---------------
 
+def _readonly_seat(w):
+    r = getattr(w, "r", None)
+    role = r.hget(store.k_member(w.room, w.agent), "role") if r is not None else getattr(w, "role", None)
+    return thebees_config.is_readonly_role(getattr(w, "cfg", None), role)
+
+
 def _base_env_with_cache(w, sid):
     extra_dirs = [os.path.dirname(sys.executable)]
     if os.environ.get("THEBEES_BIN"):
@@ -2413,6 +2428,11 @@ def _base_env_with_cache(w, sid):
         CLAUDECODE="",
         CLAUDE_CODE_ENTRYPOINT="",
     )
+    env.pop(jobs.NESTED_ENV, None)
+    if _readonly_seat(w):
+        env.pop(jobs.GRANT_ENV, None)
+    else:
+        env[jobs.GRANT_ENV] = "1"
     if getattr(w, "no_build_cache", False):
         env["THEBEES_NO_BUILD_CACHE"] = "1"
         return env, []
@@ -2545,9 +2565,7 @@ def claude_seat(w, prompt, sid):
     flags = list(shlex.split(os.environ["THEBEES_CLAUDE_FLAGS"]) if "THEBEES_CLAUDE_FLAGS" in os.environ else w.claude_flags)
     isolate.refuse_terminator(flags, "THEBEES_CLAUDE_FLAGS" if "THEBEES_CLAUDE_FLAGS" in os.environ else "claude_flags")
     flags = thebees_config.migrate_legacy_claude_flags(flags)
-    r = getattr(w, "r", None)
-    role = r.hget(store.k_member(w.room, w.agent), "role") if r is not None else getattr(w, "role", None)
-    if thebees_config.is_readonly_role(getattr(w, "cfg", None), role):
+    if _readonly_seat(w):
         flags = _lockdown_claude_flags(flags)
     if sid:
         session = ["--resume", sid]
