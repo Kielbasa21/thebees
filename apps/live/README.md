@@ -29,7 +29,8 @@ wait for nothing in the plan, and tickets on the same step do not wait for each 
 
 The Machines tab lists the builds, tests and measurements that agents run with `thebees job run`: what is running and
 for how long, the queue in order, and the last 200 that finished. The queue and the finished jobs can be collapsed,
-searched and filtered, ten to a page. Only titles are shown, never commands.
+searched and filtered, ten to a page. A job that blocks others says how many and why, and a waiting job says what it
+waits for. Only titles are shown, never commands.
 
 ## Access
 

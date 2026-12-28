@@ -79,8 +79,10 @@ const data = {
     cores: 16, memory_bytes: 64 * 2 ** 30, memory_used_bytes: 37 * 2 ** 30, load: [4.8, 3.5, 3.2],
     disk_total: 2 ** 40, disk_free: 620 * 2 ** 30, uptime_s: 93200, online: true, this_machine: true, rooms: 2, workers: 8,
     jobs: {
-      active: [job(9, 'running', 'measure', 'Frame time, 200 tiles', { started: ago(3) }),
-        job(10, 'waiting', 'test', 'Workspace tests', { ticket: 'BEE-3' }),
+      active: [job(9, 'running', 'measure', 'Frame time, 200 tiles', { started: ago(3),
+        blocks: 'Blocking 14 jobs: measurements run alone' }),
+        job(10, 'waiting', 'test', 'Workspace tests', { ticket: 'BEE-3',
+          waits: 'Waiting for “Frame time, 200 tiles”: measurements run alone' }),
         ...Array.from({ length: 13 }, (_, i) => job(11 + i, 'waiting', ['build', 'test', 'measure'][i % 3], 'Queued check ' + (i + 1),
           { room: ['runtime', 'web'][i % 2] }))],
       recent: [job(8, 'failed', 'build', 'Release build', { started: ago(22), ended: ago(9), exit_code: '101' }),

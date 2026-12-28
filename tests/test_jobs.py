@@ -76,6 +76,37 @@ class QueueTests(JobCase):
         jobs.finish(self.r, measure, "failed", 1)
         self.assertEqual(jobs.ahead_of(self.r, after), [])
 
+    def notes(self):
+        return [(j.get("blocks", ""), j.get("waits", "")) for j in jobs.snapshot(self.r)["active"]]
+
+    def test_a_measurement_says_what_it_blocks(self):
+        for kind in ("build", "measure", "test", "test"):
+            self.job(kind, kind.title())
+        behind = "Waiting for “Measure”: measurements run alone"
+        self.assertEqual(self.notes(), [
+            ("Blocking 1 job: a waiting measurement has to run alone", ""),
+            ("Blocking 2 jobs: measurements run alone",
+             "Waiting for “Build”: this measurement has to run alone"),
+            ("", behind), ("", behind),
+        ])
+        out = self.cli("job", "list")[1]
+        self.assertIn("Blocking 2 jobs", out)
+        self.assertIn(behind, out)
+
+    def test_a_full_queue_says_so(self):
+        for n in range(4):
+            self.job(title=f"Job {n}")
+        self.assertEqual(self.notes(), [("", "")] * 4)
+        self.job()
+        self.assertEqual(self.notes(), [("Blocking 1 job: only 4 jobs run at once", "")] * 4
+                         + [("", "Waiting for “Job 0” and 3 more: only 4 jobs run at once")])
+
+    def test_notes_match_who_has_to_wait(self):
+        for kind in ("build", "test", "build", "other", "build", "measure", "build", "measure"):
+            self.job(kind)
+        for job in jobs.snapshot(self.r)["active"]:
+            self.assertEqual("waits" in job, bool(jobs.ahead_of(self.r, job)), job["id"])
+
     def test_a_lost_job_frees_its_place(self):
         gone, waiting = self.job("measure"), self.job()
         self.lose(gone)
