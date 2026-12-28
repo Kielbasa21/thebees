@@ -152,6 +152,33 @@ class TestTickets(unittest.TestCase):
         with self.assertRaises(KeyError):
             tickets.delete_ticket(self.r, t1["id"], actor="bob")
 
+    def test_dependencies_order_and_loops(self):
+        def add(title, *deps):
+            return tickets.add_ticket(self.r, title, actor="bob", depends_on=list(deps))
+
+        for title in ("A", "B", "C", "D"):
+            add(title)
+        self.assertEqual(add("E", "BEE-4", "BEE-2", "BEE-4")["depends_on"], ["BEE-2", "BEE-4"])
+        b = tickets.update_ticket(self.r, "BEE-2", actor="bob", depends_on="BEE-3, BEE-1")
+        self.assertEqual((b["depends_on"], b["waiting_on"], b["step"]), (["BEE-1", "BEE-3"], ["BEE-1", "BEE-3"], 2))
+        rows = tickets.list_tickets(self.r)
+        self.assertEqual({t["id"]: t["step"] for t in rows}, {"BEE-1": 1, "BEE-2": 2, "BEE-3": 1, "BEE-4": 1, "BEE-5": 3})
+        self.assertEqual([t["step"] for t in tickets.in_order(rows)], [1, 1, 1, 2, 3])
+
+        for tid, deps in (("BEE-1", "BEE-1"), ("BEE-1", "BEE-2"), ("BEE-3", "BEE-4,BEE-5")):
+            with self.assertRaises(ValueError):
+                tickets.update_ticket(self.r, tid, actor="bob", depends_on=deps)
+        with self.assertRaises(KeyError):
+            add("F", "BEE-99")
+        self.assertEqual(len(tickets.list_tickets(self.r)), 5)
+
+        tickets.update_ticket(self.r, "BEE-1", actor="bob", status="done")
+        self.assertEqual(tickets.get_ticket(self.r, "BEE-2")["waiting_on"], ["BEE-3"])
+        tickets.delete_ticket(self.r, "BEE-3", actor="bob")
+        b = tickets.get_ticket(self.r, "BEE-2")
+        self.assertEqual((b["depends_on"], b["waiting_on"]), (["BEE-1"], []))
+        self.assertEqual((b["activity"][-1]["field"], b["activity"][-1]["new"]), ("depends_on", "BEE-1"))
+
     def test_move_ticket_ordering_and_rebalance(self):
         a = tickets.add_ticket(self.r, "A", actor="u", status="todo")
         b = tickets.add_ticket(self.r, "B", actor="u", status="todo")

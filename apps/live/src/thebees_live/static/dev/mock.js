@@ -35,6 +35,7 @@ const tickets = Array.from({ length: 48 }, (_, i) => ({
   description: 'Check the behavior in a fresh room and after a reconnect.',
   priority: priorities[(i + 2) % 4], assignee: agents[(i * 3) % 5], rank: i,
   room: i % 2 ? 'live-web' : 'runtime', chat: i < 6 ? 'PLAN-1' : '',
+  depends_on: i && i < 6 ? ['BEE-' + (118 + Math.floor((i - 1) / 2))] : i === 9 ? ['BEE-118', 'BEE-125'] : [],
   goal: 'Keep active work visible across reconnects.', outcome: i === 4 ? 'Setup tested on a clean Mac.' : ''
 }))
 const chats = ['Recover after a disconnect', 'Worker lifecycle', 'Release checklist'].map((title, i) => ({
@@ -103,10 +104,19 @@ let seq = 200
 const find = (items, id) => items.find(item => item.id === id)
 const archive = structuredClone(rooms[0].recent_posts)
 
+function order() {
+  const step = t => 1 + Math.max(0, ...t.depends_on.map(id => step(find(tickets, id))))
+  for (const t of tickets) {
+    t.step = step(t)
+    t.waiting_on = t.status === 'done' ? [] : t.depends_on.filter(id => find(tickets, id).status !== 'done')
+  }
+}
+
 export function request(path, params, body) {
   const room = rooms.find(r => r.room === params.room)
   switch (path) {
     case 'state':
+      order()
       for (const g of groups) {
         g.ticket_count = tickets.filter(t => t.group === g.id).length
         g.chat_count = chats.filter(c => c.group === g.id).length
@@ -143,6 +153,7 @@ function mutate({ action, id, ...args }) {
   const item = items && find(items, id)
   const assistant = assistants.find(a => a.name === args.name)
   const fields = args.fields || args
+  if (typeof fields.depends_on === 'string') fields.depends_on = fields.depends_on.split(',').filter(Boolean)
   for (const key of ['title', 'name', 'body', 'text']) {
     if (fields[key] != null && !fields[key].trim()) throw Error(key + ' cannot be empty')
   }
@@ -172,7 +183,7 @@ function mutate({ action, id, ...args }) {
     case 'ticket_comment':
       break
     case 'ticket_add':
-      tickets.push({ ...meta, id: 'BEE-' + n, rank: n, room: '', chat: '', goal: '', description: '', outcome: '', ...args })
+      tickets.push({ ...meta, id: 'BEE-' + n, rank: n, room: '', chat: '', goal: '', description: '', outcome: '', depends_on: [], ...args })
       return
     default:
       if (action.endsWith('_add')) {
@@ -180,6 +191,7 @@ function mutate({ action, id, ...args }) {
         items.push({ ...meta, id: prefix + n, ...args })
       } else if (action.endsWith('_delete')) {
         items.splice(items.indexOf(item), 1)
+        if (type === 'ticket') for (const t of tickets) t.depends_on = t.depends_on.filter(other => other !== id)
         for (const child of type === 'chat' ? tickets : [...tickets, ...chats]) {
           const key = type === 'chat' ? 'chat' : 'group'
           if (child[key] === id) child[key] = ''

@@ -1462,7 +1462,26 @@ def _ticket_row(t):
     if t.get("assignee"):
         parts.append(f"@{tl(t['assignee'])}")
     parts.append(tl(t["title"]))
+    if t["waiting_on"]:
+        parts.append(f"(waits for {', '.join(map(tl, t['waiting_on']))})")
     return "  ".join(parts)
+
+
+def _ticket_room(tickets, r, args):
+    """The room a new ticket comes from: `--room`, else its planning chat's, else THEBEES_ROOM."""
+    if args.ticket_room:
+        return args.ticket_room
+    room = tickets.get_chat(r, args.chat)["room"] if args.chat else ""
+    room = room or os.environ.get("THEBEES_ROOM", "")
+    if not room:
+        raise ValueError("--room is required: the room the ticket comes from (or set THEBEES_ROOM)")
+    return room
+
+
+def _warn_started_early(t):
+    if t["status"] == "in_progress" and t["waiting_on"]:
+        waits = store.terminal_line(", ".join(t["waiting_on"]))
+        print(f"thebees ticket: {store.terminal_line(t['id'])} is in progress but still waits for {waits}", file=sys.stderr)
 
 
 def _print_ticket_detail(t):
@@ -1474,6 +1493,10 @@ def _print_ticket_detail(t):
         val = t.get(key, "")
         if val != "" or key in ("id", "title", "status", "priority"):
             print(f"{key}: {tl(val)}")
+    for key in ("depends_on", "waiting_on"):
+        if t[key]:
+            print(f"{key}: {', '.join(map(tl, t[key]))}")
+    print(f"step: {t['step']}")
     print(f"rank: {t['rank']:g}")
     activity = t.get("activity") or []
     if activity:
@@ -1572,6 +1595,8 @@ def cmd_ticket(r, args):
                 r, status=args.status, group=args.group,
                 room=args.ticket_room, chat=args.chat, assignee=args.assignee,
             )
+            if args.ordered:
+                rows = tickets.in_order(rows)
             if args.json:
                 print(json.dumps(rows, ensure_ascii=False))
             else:
@@ -1586,6 +1611,7 @@ def cmd_ticket(r, args):
                 _print_ticket_detail(t)
             return 0
         if action == "add":
+            room = _ticket_room(tickets, r, args)
             fields = {
                 k: v for k, v in (
                     ("description", args.description),
@@ -1593,13 +1619,15 @@ def cmd_ticket(r, args):
                     ("status", args.status),
                     ("priority", args.priority),
                     ("assignee", args.assignee),
-                    ("room", args.ticket_room),
+                    ("room", room),
                     ("chat", args.chat),
                     ("goal", args.goal),
                     ("outcome", args.outcome),
+                    ("depends_on", args.depends_on),
                 ) if v is not None
             }
             t = tickets.add_ticket(r, args.title, actor=args.as_agent, **fields)
+            _warn_started_early(t)
             print(json.dumps(t, ensure_ascii=False) if args.json else _ticket_row(t))
             return 0
         if action == "set":
@@ -1615,15 +1643,18 @@ def cmd_ticket(r, args):
                     ("chat", args.chat),
                     ("goal", args.goal),
                     ("outcome", args.outcome),
+                    ("depends_on", args.depends_on),
                 ) if v is not None
             }
             t = tickets.update_ticket(r, args.id, actor=args.as_agent, **fields)
+            _warn_started_early(t)
             print(json.dumps(t, ensure_ascii=False) if args.json else _ticket_row(t))
             return 0
         if action == "move":
             t = tickets.move_ticket(
                 r, args.id, args.status, actor=args.as_agent, before=args.before, after=args.after,
             )
+            _warn_started_early(t)
             print(json.dumps(t, ensure_ascii=False) if args.json else _ticket_row(t))
             return 0
         if action == "comment":
@@ -2081,6 +2112,8 @@ def build_parser():
         p.add_argument("--chat", default=None)
         p.add_argument("--goal", default=None)
         p.add_argument("--outcome", default=None)
+        p.add_argument("--depends-on", dest="depends_on", metavar="IDS", default=None,
+                       help="tickets to finish first, as BEE-1,BEE-2 (replaces the current ones; empty clears them)")
 
     p = tkt_sub.add_parser("list", parents=[shared], allow_abbrev=False)
     p.add_argument("--status", default=None)
@@ -2088,6 +2121,7 @@ def build_parser():
     p.add_argument("--room", dest="ticket_room", default=None)
     p.add_argument("--chat", default=None)
     p.add_argument("--assignee", default=None)
+    p.add_argument("--ordered", action="store_true", help="in the order to do them, dependencies first")
     p = tkt_sub.add_parser("show", parents=[shared], allow_abbrev=False)
     p.add_argument("id")
     p = tkt_sub.add_parser("add", parents=[shared], allow_abbrev=False)

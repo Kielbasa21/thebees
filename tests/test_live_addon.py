@@ -193,7 +193,7 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertEqual(t1["id"], "BEE-1")
         self.assertEqual(t1["room"], "proj-room")
 
-        rc, out, _ = self._run(["ticket", "add", "Second", "--as", "alice", "--status", "todo", "--json"])
+        rc, out, _ = self._run(["ticket", "add", "Second", "--as", "alice", "--room", "other-room", "--status", "todo", "--json"])
         self.assertEqual(rc, 0)
         t2 = json.loads(out)
 
@@ -264,12 +264,42 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["unlinked"], 1)
 
+    def test_ticket_room_and_order(self):
+        os.environ.pop("THEBEES_ROOM", None)
+
+        def add(*argv):
+            rc, out, err = self._run(["ticket", "add", *argv, "--as", "alice", "--json"])
+            return json.loads(out) if rc == 0 else err
+
+        self.assertIn("--room is required", add("Homeless"))
+        rc, out, _ = self._run(["plan", "add", "Saves", "--as", "alice", "--room", "game", "--json"])
+        chat = json.loads(out)["id"]
+        last = add("Load", "--chat", chat)
+        self.assertEqual(last["room"], "game")
+        os.environ["THEBEES_ROOM"] = "ambient"
+        self.assertEqual(add("From the chat", "--chat", chat)["room"], "game")
+        first = add("Save")
+        self.assertEqual(first["room"], "ambient")
+
+        rc, out, err = self._run(["ticket", "set", last["id"], "--as", "alice", "--depends-on", first["id"],
+                                  "--status", "in_progress"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"waits for {first['id']}", out)
+        self.assertIn(f"still waits for {first['id']}", err)
+        rc, out, _ = self._run(["ticket", "list", "--ordered", "--json"])
+        self.assertEqual(json.loads(out)[-1]["id"], last["id"])
+        rc, _, err = self._run(["ticket", "set", first["id"], "--as", "alice", "--depends-on", last["id"]])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("already waits for", err)
+        rc, out, _ = self._run(["ticket", "set", last["id"], "--as", "alice", "--depends-on", "", "--json"])
+        self.assertEqual(json.loads(out)["depends_on"], [])
+
     def test_worker_scope_and_refusals(self):
         rc, out, _ = self._run(["ticket", "group-add", "G", "--description", "d", "--json"])
         gid = json.loads(out)["id"]
         rc, out, _ = self._run(["plan", "group-add", "PG", "--description", "d", "--json"])
         pgid = json.loads(out)["id"]
-        rc, out, _ = self._run(["ticket", "add", "T", "--as", "worker-a", "--json"])
+        rc, out, _ = self._run(["ticket", "add", "T", "--as", "worker-a", "--room", "r", "--json"])
         tid = json.loads(out)["id"]
         rc, out, _ = self._run(["plan", "add", "C", "--as", "worker-a", "--json"])
         cid = json.loads(out)["id"]

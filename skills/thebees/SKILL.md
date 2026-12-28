@@ -109,6 +109,10 @@ Interactive Claude Code and Codex coordinators bind to their local session trans
 `/model` switches show up on `thebees board` without rejoining. On other harnesses (such as `agy` or `omp`), update the
 model with `thebees --room "$R" state --as coordinator --model <model>`.
 
+File the plan's tickets with `thebees ticket add ... --as <id> --room "$R"`, and `--depends-on BEE-1,BEE-2` on each one
+that needs another's result. `thebees ticket list --room "$R" --ordered` gives the order. Pass `--as <id> --room "$R"` on
+every `thebees job run` you start yourself.
+
 2. **Check local slots and cut disjoint worktrees** (one worktree per worker off the base branch):
 
 ```bash
