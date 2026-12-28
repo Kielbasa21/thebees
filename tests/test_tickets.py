@@ -1,0 +1,446 @@
+"""Tests for src/thebees/tickets.py (data layer, validation, concurrency, lifecycle isolation)."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import contextlib
+import io
+import math
+import os
+import tempfile
+import unittest
+import uuid
+from unittest import mock
+
+import fakeredis
+
+from thebees import gc, store, tickets
+
+
+def _try_real_redis():
+    url = os.environ.get("THEBEES_TEST_URL", "redis://127.0.0.1:6379/15")
+    if not url.rstrip("/").endswith("/15"):
+        return None
+    try:
+        r = store.connect(url)
+        r.ping()
+        return r
+    except Exception:
+        return None
+
+
+class _TicketSuite:
+    """Shared tests run against fakeredis (and real Redis db 15 when reachable)."""
+
+    def _prefix(self):
+        return f"thebees_t_{uuid.uuid4().hex[:10]}"
+
+    def test_groups_crud_and_delete_guards(self):
+        v0 = tickets.version(self.r)
+        g1 = tickets.add_group(self.r, "Core", color="blue", description="Core engine", actor="alice")
+        g2 = tickets.add_group(self.r, "UI", color="teal", actor="alice")
+        self.assertEqual(g1["id"], "g-1")
+        self.assertEqual(g2["id"], "g-2")
+        self.assertEqual(g1["color"], "blue")
+        self.assertEqual(g1["ticket_count"], 0)
+        self.assertGreater(tickets.version(self.r), v0)
+
+        t1 = tickets.add_ticket(self.r, "Ship tickets", actor="alice", group=g1["id"])
+        groups = {g["id"]: g for g in tickets.list_groups(self.r)}
+        self.assertEqual(groups[g1["id"]]["ticket_count"], 1)
+        self.assertEqual(groups[g2["id"]]["ticket_count"], 0)
+
+        updated = tickets.update_group(self.r, g1["id"], name="Core v2", color="green")
+        self.assertEqual(updated["name"], "Core v2")
+        self.assertEqual(updated["color"], "green")
+        self.assertEqual(updated["ticket_count"], 1)
+
+        with self.assertRaises(ValueError):
+            tickets.delete_group(self.r, g1["id"])
+        with self.assertRaises(ValueError):
+            tickets.delete_group(self.r, g1["id"], move_to=g1["id"])
+        with self.assertRaises(KeyError):
+            tickets.delete_group(self.r, g1["id"], move_to="g-999")
+
+        res = tickets.delete_group(self.r, g1["id"], move_to=g2["id"])
+        self.assertEqual(res["moved"], 1)
+        self.assertEqual(tickets.get_ticket(self.r, t1["id"])["group"], g2["id"])
+
+        res2 = tickets.delete_group(self.r, g2["id"], move_to="")
+        self.assertEqual(res2["moved"], 1)
+        self.assertEqual(tickets.get_ticket(self.r, t1["id"])["group"], "")
+        self.assertEqual(tickets.list_groups(self.r), [])
+
+        with self.assertRaises(KeyError):
+            tickets.update_group(self.r, "g-999", name="Nope")
+        with self.assertRaises(KeyError):
+            tickets.delete_group(self.r, "g-999")
+
+    def test_tickets_crud_filters_and_activity_cap(self):
+        g = tickets.add_group(self.r, "Backend", color="amber")
+        c = tickets.add_chat(self.r, "Auth redesign", actor="bob")
+
+        t1 = tickets.add_ticket(
+            self.r, "Add OAuth", actor="bob",
+            description="Support OAuth2", group=g["id"], status="todo",
+            priority="high", assignee="dev-1", room="auth-rm", chat=c["id"],
+            goal="Fast login", outcome="",
+        )
+        self.assertEqual(t1["id"], "BEE-1")
+        self.assertEqual(t1["status"], "todo")
+        self.assertEqual(t1["priority"], "high")
+        self.assertEqual(t1["created_by"], "bob")
+        self.assertEqual(t1["goal"], "Fast login")
+        self.assertNotIn("activity", t1)
+
+        t2 = tickets.add_ticket(self.r, "Docs", actor="bob", status="backlog")
+        self.assertEqual(t2["id"], "BEE-2")
+
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, status="todo")], ["BEE-1"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, group=g["id"])], ["BEE-1"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, group="")], ["BEE-2"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, room="auth-rm")], ["BEE-1"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, chat=c["id"])], ["BEE-1"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, assignee="dev-1")], ["BEE-1"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, assignee="")], ["BEE-2"])
+
+        v_before = tickets.version(self.r)
+        # No-op update does not add activity or bump version.
+        tickets.update_ticket(self.r, t1["id"], actor="dev-1", priority="high")
+        self.assertEqual(tickets.version(self.r), v_before)
+        self.assertEqual(len(tickets.get_ticket(self.r, t1["id"])["activity"]), 1)
+
+        upd = tickets.update_ticket(self.r, t1["id"], actor="dev-1", status="review", outcome="Shipped PR #1")
+        self.assertEqual(upd["status"], "review")
+        self.assertEqual(upd["outcome"], "Shipped PR #1")
+        full = tickets.get_ticket(self.r, t1["id"])
+        self.assertEqual(full["activity"][0]["kind"], "created")
+        changed_fields = {a["field"]: a for a in full["activity"] if a["kind"] == "changed"}
+        self.assertEqual(changed_fields["status"]["old"], "todo")
+        self.assertEqual(changed_fields["status"]["new"], "review")
+        self.assertEqual(changed_fields["outcome"]["new"], "Shipped PR #1")
+
+        # Cap activity at 200 entries, keeping the newest.
+        for i in range(210):
+            entry = tickets.comment_ticket(self.r, t1["id"], f"note-{i}", actor="dev-1")
+            self.assertEqual(entry["kind"], "comment")
+        act = tickets.get_ticket(self.r, t1["id"])["activity"]
+        self.assertEqual(len(act), tickets.ACTIVITY_CAP)
+        self.assertEqual(act[-1]["text"], "note-209")
+        self.assertEqual(act[0]["text"], "note-10")
+
+        # Deleting a ticket removes it and its activity.
+        tickets.delete_ticket(self.r, t1["id"], actor="bob")
+        with self.assertRaises(KeyError):
+            tickets.get_ticket(self.r, t1["id"])
+        with self.assertRaises(KeyError):
+            tickets.delete_ticket(self.r, t1["id"], actor="bob")
+
+    def test_move_ticket_ordering_and_rebalance(self):
+        a = tickets.add_ticket(self.r, "A", actor="u", status="todo")
+        b = tickets.add_ticket(self.r, "B", actor="u", status="todo")
+        c = tickets.add_ticket(self.r, "C", actor="u", status="todo")
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, status="todo")], [a["id"], b["id"], c["id"]])
+
+        # Move C between A and B.
+        tickets.move_ticket(self.r, c["id"], "todo", actor="u", after=a["id"], before=b["id"])
+        order = [t["id"] for t in tickets.list_tickets(self.r, status="todo")]
+        self.assertEqual(order, [a["id"], c["id"], b["id"]])
+
+        # Move B to top (before A).
+        tickets.move_ticket(self.r, b["id"], "todo", actor="u", before=a["id"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, status="todo")], [b["id"], a["id"], c["id"]])
+
+        # Move B to bottom (after C).
+        tickets.move_ticket(self.r, b["id"], "todo", actor="u", after=c["id"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, status="todo")], [a["id"], c["id"], b["id"]])
+
+        # Repeatedly bisect between A and C until precision exhaustion triggers rebalance.
+        d = tickets.add_ticket(self.r, "D", actor="u", status="in_progress")
+        for i in range(60):
+            cur = [t["id"] for t in tickets.list_tickets(self.r, status="todo")]
+            if i % 2 == 0:
+                tickets.move_ticket(self.r, b["id"], "todo", actor="u", after=cur[0], before=cur[1])
+            else:
+                tickets.move_ticket(self.r, c["id"], "todo", actor="u", after=cur[0], before=cur[1])
+            col = tickets.list_tickets(self.r, status="todo")
+            ranks = [t["rank"] for t in col]
+            self.assertTrue(all(math.isfinite(x) for x in ranks))
+            self.assertEqual(ranks, sorted(set(ranks)), f"ranks collided on iter {i}: {ranks}")
+
+        # Moving cross-column appends when before/after omitted.
+        tickets.move_ticket(self.r, d["id"], "todo", actor="u")
+        self.assertEqual(tickets.list_tickets(self.r, status="todo")[-1]["id"], d["id"])
+
+        # Invalid move inputs rejected.
+        with self.assertRaises(ValueError):
+            tickets.move_ticket(self.r, d["id"], "todo", actor="u", before=d["id"])
+        with self.assertRaises(ValueError):
+            tickets.move_ticket(self.r, d["id"], "todo", actor="u", before=a["id"], after=a["id"])
+        col = [t["id"] for t in tickets.list_tickets(self.r, status="todo")]
+        with self.assertRaises(ValueError):
+            tickets.move_ticket(self.r, d["id"], "todo", actor="u", after=col[2], before=col[0])
+        other = tickets.add_ticket(self.r, "Other", actor="u", status="done")
+        with self.assertRaises(ValueError):
+            tickets.move_ticket(self.r, d["id"], "todo", actor="u", before=other["id"])
+        with self.assertRaises(KeyError):
+            tickets.move_ticket(self.r, d["id"], "todo", actor="u", before="BEE-999")
+
+    def test_plan_groups_chats_messages_and_unlink(self):
+        pg1 = tickets.add_plan_group(self.r, "Q1", description="First quarter")
+        pg2 = tickets.add_plan_group(self.r, "Q2")
+        c = tickets.add_chat(self.r, "Roadmap", actor="alice", group=pg1["id"], summary="Draft")
+        self.assertEqual(c["id"], "PLAN-1")
+        self.assertEqual(c["status"], "open")
+        self.assertEqual(c["message_count"], 0)
+        self.assertEqual(c["tickets"], [])
+
+        t = tickets.add_ticket(self.r, "Milestone 1", actor="alice", chat=c["id"])
+        m1 = tickets.say(self.r, c["id"], "First idea", actor="alice")
+        m2 = tickets.say(self.r, c["id"], "Looks good", actor="planner")
+        self.assertNotEqual(m1["id"], m2["id"])
+
+        full = tickets.get_chat(self.r, c["id"])
+        self.assertEqual(full["message_count"], 2)
+        self.assertEqual([m["body"] for m in full["messages"]], ["First idea", "Looks good"])
+        self.assertEqual(full["tickets"], [t["id"]])
+        self.assertEqual([ti["id"] for ti in full["ticket_items"]], [t["id"]])
+
+        tickets.update_chat(self.r, c["id"], actor="alice", status="planned", summary="Agreed")
+        self.assertEqual(tickets.get_chat(self.r, c["id"])["status"], "planned")
+
+        with self.assertRaises(ValueError):
+            tickets.delete_plan_group(self.r, pg1["id"])
+        moved = tickets.delete_plan_group(self.r, pg1["id"], move_to=pg2["id"])
+        self.assertEqual(moved["moved"], 1)
+        self.assertEqual(tickets.list_chats(self.r, group=pg2["id"])[0]["id"], c["id"])
+
+        # Deleting chat unlinks tickets and logs activity.
+        del_res = tickets.delete_chat(self.r, c["id"])
+        self.assertEqual(del_res["unlinked"], 1)
+        t_after = tickets.get_ticket(self.r, t["id"])
+        self.assertEqual(t_after["chat"], "")
+        self.assertTrue(any(a["field"] == "chat" and a["old"] == c["id"] and a["new"] == "" for a in t_after["activity"]))
+        with self.assertRaises(KeyError):
+            tickets.get_chat(self.r, c["id"])
+
+    def test_settings_and_validation(self):
+        self.assertEqual(
+            tickets.get_settings(self.r),
+            {"tracker_enabled": False, "tracked_rooms": [], "desk_room": "live-desk"},
+        )
+        s = tickets.set_settings(self.r, tracker_enabled=True, tracked_rooms=["alpha", "beta", "alpha"])
+        self.assertEqual(
+            s,
+            {"tracker_enabled": True, "tracked_rooms": ["alpha", "beta"], "desk_room": "live-desk"},
+        )
+        s2 = tickets.set_settings(self.r, desk_room="ops-desk")
+        self.assertTrue(s2["tracker_enabled"])
+        self.assertEqual(s2["desk_room"], "ops-desk")
+
+        # Validation failures.
+        for fn in (
+            lambda: tickets.add_group(self.r, ""),
+            lambda: tickets.add_group(self.r, "x" * 201),
+            lambda: tickets.add_group(self.r, "bad", color="neon"),
+            lambda: tickets.add_ticket(self.r, "   ", actor="u"),
+            lambda: tickets.add_ticket(self.r, "ok", actor="bad id"),
+            lambda: tickets.add_ticket(self.r, "ok", actor="u", status="invalid"),
+            lambda: tickets.add_ticket(self.r, "ok", actor="u", priority="critical"),
+            lambda: tickets.add_ticket(self.r, "ok", actor="u", description="é" * (8 * 1024 + 1)),
+            lambda: tickets.add_ticket(self.r, "ok", actor="u", rank=float("nan")),
+            lambda: tickets.add_ticket(self.r, "ok", actor="u", rank=True),
+            lambda: tickets.add_ticket(self.r, "ok", actor="u", unknown="x"),
+            lambda: tickets.set_settings(self.r, tracker_enabled="yes"),
+            lambda: tickets.set_settings(self.r, tracked_rooms=["bad room"]),
+            lambda: tickets.set_settings(self.r, desk_room="../evil"),
+            lambda: tickets.set_settings(self.r, bogus=1),
+        ):
+            with self.assertRaises(ValueError):
+                fn()
+
+        with self.assertRaises(KeyError):
+            tickets.add_ticket(self.r, "ok", actor="u", group="g-404")
+        with self.assertRaises(KeyError):
+            tickets.add_ticket(self.r, "ok", actor="u", chat="PLAN-404")
+        with self.assertRaises(ValueError):
+            tickets.get_ticket(self.r, "../bad")
+
+    def test_concurrency_unique_ids_disjoint_updates_and_moves(self):
+        # 1. Concurrent add -> unique ids.
+        def _add(i):
+            return tickets.add_ticket(self.r, f"Task {i}", actor="u", status="todo")["id"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            ids = list(pool.map(_add, range(24)))
+        self.assertEqual(len(ids), 24)
+        self.assertEqual(len(set(ids)), 24)
+
+        # 2. Concurrent updates to different fields of one ticket -> neither lost.
+        target = ids[0]
+        field_updates = [
+            ("title", "Final Title"),
+            ("description", "Final Desc"),
+            ("priority", "urgent"),
+            ("assignee", "dev-9"),
+            ("room", "room-9"),
+            ("goal", "Final Goal"),
+            ("outcome", "Final Outcome"),
+            ("status", "in_progress"),
+        ]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [
+                pool.submit(tickets.update_ticket, self.r, target, actor=f"w-{i}", **{k: v})
+                for i, (k, v) in enumerate(field_updates)
+            ]
+            for f in futs:
+                f.result()
+        got = tickets.get_ticket(self.r, target)
+        for k, v in field_updates:
+            self.assertEqual(got[k], v, f"lost concurrent update for field {k}")
+        changed = {a["field"] for a in got["activity"] if a["kind"] == "changed"}
+        self.assertTrue({k for k, _ in field_updates}.issubset(changed))
+
+        # 3. Concurrent moves between two anchor tickets -> unique finite ranks, consistent column.
+        left = tickets.add_ticket(self.r, "Left", actor="u", status="review")
+        right = tickets.add_ticket(self.r, "Right", actor="u", status="review")
+        movers = [tickets.add_ticket(self.r, f"M-{i}", actor="u", status="backlog")["id"] for i in range(10)]
+
+        def _move(tid):
+            return tickets.move_ticket(self.r, tid, "review", actor="u", after=left["id"], before=right["id"])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(_move, movers))
+
+        col = tickets.list_tickets(self.r, status="review")
+        self.assertEqual(len(col), 12)
+        self.assertEqual(col[0]["id"], left["id"])
+        self.assertEqual(col[-1]["id"], right["id"])
+        ranks = [t["rank"] for t in col]
+        self.assertTrue(all(math.isfinite(x) for x in ranks))
+        self.assertEqual(ranks, sorted(set(ranks)))
+
+        # 4. Concurrent chat say -> no lost messages.
+        chat = tickets.add_chat(self.r, "Concurrent", actor="u")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            msgs = list(pool.map(lambda i: tickets.say(self.r, chat["id"], f"msg-{i}", actor="u"), range(20)))
+        self.assertEqual(len({m["id"] for m in msgs}), 20)
+        self.assertEqual(len(tickets.get_chat(self.r, chat["id"])["messages"]), 20)
+
+    def test_archive_clear_and_gc_preserve_tickets_and_plans(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_state = os.environ.get("THEBEES_STATE_DIR")
+            os.environ["THEBEES_STATE_DIR"] = tmpdir
+            try:
+                g = tickets.add_group(self.r, "Keep", color="green")
+                pg = tickets.add_plan_group(self.r, "Keep Plans")
+                c = tickets.add_chat(self.r, "Important Plan", actor="alice", group=pg["id"])
+                tickets.say(self.r, c["id"], "Don't lose me", actor="alice")
+                t = tickets.add_ticket(self.r, "Important Ticket", actor="alice", group=g["id"], chat=c["id"], room="live")
+                tickets.comment_ticket(self.r, t["id"], "Keep comment", actor="alice")
+                tickets.set_settings(self.r, tracker_enabled=True, tracked_rooms=["live"])
+
+                # Seed a room literally named "live" to test namespace collision resistance.
+                store.join_member(self.r, "live", "worker-1", role="worker")
+                self.r.xadd(store.k_stream("live"), store.make_fields("alice", "all", "hello"))
+
+                arch = store.archive_room(self.r, "live", 3600, force=True)
+                self.assertEqual(arch["status"], "ok")
+
+                # Re-seed and clear room "live".
+                store.join_member(self.r, "live", "worker-2", role="worker")
+                self.r.xadd(store.k_stream("live"), store.make_fields("alice", "all", "hello2"))
+                clr = store.clear_room(self.r, "live", force=True)
+                self.assertEqual(clr["status"], "ok")
+
+                # Run gc against self.r.
+                with mock.patch.object(store, "connect", return_value=self.r), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    gc.run_gc(type("Args", (), {
+                        "url": "redis://127.0.0.1:6379/15",
+                        "dry_run": False,
+                        "max_age": 0.0,
+                        "all_caches": False,
+                        "panels": True,
+                        "caches": False,
+                        "logs": True,
+                        "force": True,
+                        "json": True,
+                    })())
+
+                self.assertEqual(tickets.get_ticket(self.r, t["id"])["title"], "Important Ticket")
+                self.assertEqual(len(tickets.get_ticket(self.r, t["id"])["activity"]), 2)
+                self.assertEqual(tickets.get_chat(self.r, c["id"])["messages"][0]["body"], "Don't lose me")
+                self.assertEqual(tickets.list_groups(self.r)[0]["id"], g["id"])
+                self.assertEqual(tickets.list_plan_groups(self.r)[0]["id"], pg["id"])
+                self.assertTrue(tickets.get_settings(self.r)["tracker_enabled"])
+            finally:
+                if old_state is None:
+                    os.environ.pop("THEBEES_STATE_DIR", None)
+                else:
+                    os.environ["THEBEES_STATE_DIR"] = old_state
+
+
+    def test_prefix_isolation(self):
+        old = os.environ.get("THEBEES_KEY_PREFIX")
+        p1 = self._prefix()
+        p2 = self._prefix()
+        try:
+            os.environ["THEBEES_KEY_PREFIX"] = p1
+            t1 = tickets.add_ticket(self.r, "In p1", actor="u")
+            os.environ["THEBEES_KEY_PREFIX"] = p2
+            self.assertEqual(tickets.list_tickets(self.r), [])
+            t2 = tickets.add_ticket(self.r, "In p2", actor="u")
+            self.assertEqual(t2["id"], "BEE-1")
+            os.environ["THEBEES_KEY_PREFIX"] = p1
+            self.assertEqual([t["title"] for t in tickets.list_tickets(self.r)], ["In p1"])
+            self.assertEqual(tickets.get_ticket(self.r, t1["id"])["title"], "In p1")
+        finally:
+            if old is None:
+                os.environ.pop("THEBEES_KEY_PREFIX", None)
+            else:
+                os.environ["THEBEES_KEY_PREFIX"] = old
+            if not isinstance(self.r, fakeredis.FakeRedis):
+                for pfx in (p1, p2):
+                    for k in list(self.r.scan_iter(match=f"{pfx}:*", count=1000)):
+                        self.r.delete(k)
+
+
+class TestTicketsFakeRedis(_TicketSuite, unittest.TestCase):
+    def setUp(self):
+        self._old_prefix = os.environ.get("THEBEES_KEY_PREFIX")
+        self._pfx = self._prefix()
+        os.environ["THEBEES_KEY_PREFIX"] = self._pfx
+        self.r = fakeredis.FakeRedis(decode_responses=True)
+
+    def tearDown(self):
+        if self._old_prefix is None:
+            os.environ.pop("THEBEES_KEY_PREFIX", None)
+        else:
+            os.environ["THEBEES_KEY_PREFIX"] = self._old_prefix
+
+
+class TestTicketsRealRedis(_TicketSuite, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._redis = _try_real_redis()
+        if cls._redis is None:
+            raise unittest.SkipTest("real Redis db 15 not available")
+
+    def setUp(self):
+        self._old_prefix = os.environ.get("THEBEES_KEY_PREFIX")
+        self._pfx = self._prefix()
+        os.environ["THEBEES_KEY_PREFIX"] = self._pfx
+        self.r = self._redis
+
+    def tearDown(self):
+        for k in list(self.r.scan_iter(match=f"{self._pfx}:*", count=1000)):
+            self.r.delete(k)
+        if self._old_prefix is None:
+            os.environ.pop("THEBEES_KEY_PREFIX", None)
+        else:
+            os.environ["THEBEES_KEY_PREFIX"] = self._old_prefix
+
+
+if __name__ == "__main__":
+    unittest.main()
