@@ -31,8 +31,6 @@ _SETTINGS_FIELDS = ("tracker_enabled", "tracked_rooms", "desk_room")
 _ID_NUM_RE = re.compile(r"(\d+)$")
 
 
-# ---- keys ------------------------------------------------------------------
-
 def _k(kind, *parts, prefix=None):
     return store._key("live", kind, *parts, prefix=prefix)
 
@@ -84,8 +82,6 @@ def k_chat(cid, prefix=None):
 def k_messages(cid, prefix=None):
     return _k("messages", cid, prefix=prefix)
 
-
-# ---- validation ------------------------------------------------------------
 
 def _check_id(value, label, *, allow_empty=False):
     if not isinstance(value, str):
@@ -208,8 +204,6 @@ def _raise_lua_err(res):
         raise KeyError(msg)
     raise ValueError(msg)
 
-
-# ---- Lua helpers -----------------------------------------------------------
 
 _LUA_PREAMBLE = """
 local function num_id(id)
@@ -643,8 +637,6 @@ return "ok"
 """
 
 
-# ---- internal hydration ----------------------------------------------------
-
 def _ticket_from_hash(data: dict) -> dict:
     return {
         "id": data.get("id", ""),
@@ -745,8 +737,6 @@ def _load_all_chats_meta(r, prefix: str) -> list[dict]:
     return out
 
 
-# ---- ticket groups ---------------------------------------------------------
-
 def list_groups(r) -> list[dict]:
     p = store.key_prefix()
     gids = sorted(r.smembers(k_groups(p)), key=lambda x: (_num_id(x), x))
@@ -810,8 +800,6 @@ def delete_group(r, gid, *, move_to=None) -> dict:
     _raise_lua_err(res)
     return {"id": clean_gid, "moved": int(res[1])}
 
-
-# ---- tickets ---------------------------------------------------------------
 
 def list_tickets(r, *, status=None, group=None, room=None, chat=None, assignee=None) -> list[dict]:
     if status is not None:
@@ -960,8 +948,6 @@ def delete_ticket(r, tid, *, actor) -> dict:
     return {"id": clean_tid, "deleted": True}
 
 
-# ---- plan groups -----------------------------------------------------------
-
 def list_plan_groups(r) -> list[dict]:
     p = store.key_prefix()
     gids = sorted(r.smembers(k_plan_groups(p)), key=lambda x: (_num_id(x), x))
@@ -1023,8 +1009,6 @@ def delete_plan_group(r, gid, *, move_to=None) -> dict:
     _raise_lua_err(res)
     return {"id": clean_gid, "moved": int(res[1])}
 
-
-# ---- plan chats ------------------------------------------------------------
 
 def list_chats(r, *, group=None) -> list[dict]:
     if group is not None:
@@ -1107,8 +1091,6 @@ def delete_chat(r, cid) -> dict:
     _raise_lua_err(res)
     return {"id": clean_cid, "unlinked": int(res[1])}
 
-
-# ---- version & settings ----------------------------------------------------
 
 def version(r) -> int:
     raw = r.get(k_version(store.key_prefix()))
