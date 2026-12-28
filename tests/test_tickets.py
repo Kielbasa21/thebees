@@ -29,11 +29,27 @@ def _try_real_redis():
         return None
 
 
-class _TicketSuite:
-    """Shared tests run against fakeredis (and real Redis db 15 when reachable)."""
+def _prefix():
+    return f"thebees_t_{uuid.uuid4().hex[:10]}"
+
+
+class TestTickets(unittest.TestCase):
+    """Full unit suite against fakeredis."""
+
+    def setUp(self):
+        self._old_prefix = os.environ.get("THEBEES_KEY_PREFIX")
+        self._pfx = _prefix()
+        os.environ["THEBEES_KEY_PREFIX"] = self._pfx
+        self.r = fakeredis.FakeRedis(decode_responses=True)
+
+    def tearDown(self):
+        if self._old_prefix is None:
+            os.environ.pop("THEBEES_KEY_PREFIX", None)
+        else:
+            os.environ["THEBEES_KEY_PREFIX"] = self._old_prefix
 
     def _prefix(self):
-        return f"thebees_t_{uuid.uuid4().hex[:10]}"
+        return _prefix()
 
     def test_groups_crud_and_delete_guards(self):
         v0 = tickets.version(self.r)
@@ -413,27 +429,11 @@ class _TicketSuite:
                 os.environ.pop("THEBEES_KEY_PREFIX", None)
             else:
                 os.environ["THEBEES_KEY_PREFIX"] = old
-            if not isinstance(self.r, fakeredis.FakeRedis):
-                for pfx in (p1, p2):
-                    for k in list(self.r.scan_iter(match=f"{pfx}:*", count=1000)):
-                        self.r.delete(k)
 
 
-class TestTicketsFakeRedis(_TicketSuite, unittest.TestCase):
-    def setUp(self):
-        self._old_prefix = os.environ.get("THEBEES_KEY_PREFIX")
-        self._pfx = self._prefix()
-        os.environ["THEBEES_KEY_PREFIX"] = self._pfx
-        self.r = fakeredis.FakeRedis(decode_responses=True)
+class TestTicketsRealRedis(unittest.TestCase):
+    """Focused Lua and concurrency checks against real Redis db 15."""
 
-    def tearDown(self):
-        if self._old_prefix is None:
-            os.environ.pop("THEBEES_KEY_PREFIX", None)
-        else:
-            os.environ["THEBEES_KEY_PREFIX"] = self._old_prefix
-
-
-class TestTicketsRealRedis(_TicketSuite, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._redis = _try_real_redis()
@@ -442,7 +442,7 @@ class TestTicketsRealRedis(_TicketSuite, unittest.TestCase):
 
     def setUp(self):
         self._old_prefix = os.environ.get("THEBEES_KEY_PREFIX")
-        self._pfx = self._prefix()
+        self._pfx = _prefix()
         os.environ["THEBEES_KEY_PREFIX"] = self._pfx
         self.r = self._redis
 
@@ -453,6 +453,63 @@ class TestTicketsRealRedis(_TicketSuite, unittest.TestCase):
             os.environ.pop("THEBEES_KEY_PREFIX", None)
         else:
             os.environ["THEBEES_KEY_PREFIX"] = self._old_prefix
+
+    def test_real_redis_lua_crud_and_move_rebalance(self):
+        g = tickets.add_group(self.r, "Core", color="blue", actor="alice")
+        c = tickets.add_chat(self.r, "Plan", actor="alice")
+        a = tickets.add_ticket(self.r, "A", actor="alice", group=g["id"], chat=c["id"], status="todo")
+        b = tickets.add_ticket(self.r, "B", actor="alice", status="todo")
+        d = tickets.add_ticket(self.r, "D", actor="alice", status="backlog", rank=1.0)
+
+        upd = tickets.update_ticket(self.r, d["id"], actor="alice", status="todo")
+        self.assertGreater(upd["rank"], b["rank"])
+        self.assertEqual([t["id"] for t in tickets.list_tickets(self.r, status="todo")], [a["id"], b["id"], d["id"]])
+
+        for _ in range(55):
+            cur = [t["id"] for t in tickets.list_tickets(self.r, status="todo")]
+            tickets.move_ticket(self.r, cur[2], "todo", actor="alice", after=cur[0], before=cur[1])
+            ranks = [t["rank"] for t in tickets.list_tickets(self.r, status="todo")]
+            self.assertTrue(all(math.isfinite(x) for x in ranks))
+            self.assertEqual(ranks, sorted(set(ranks)))
+
+        self.assertEqual(tickets.delete_group(self.r, g["id"], move_to="")["moved"], 1)
+        self.assertEqual(tickets.delete_chat(self.r, c["id"])["unlinked"], 1)
+        self.assertEqual(tickets.get_ticket(self.r, a["id"])["chat"], "")
+
+    def test_real_redis_concurrency_unique_ids_disjoint_updates_and_moves(self):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            ids = list(pool.map(lambda i: tickets.add_ticket(self.r, f"Task {i}", actor="u", status="todo")["id"], range(16)))
+        self.assertEqual(len(set(ids)), 16)
+
+        target = ids[0]
+        updates = [
+            ("title", "Final"), ("description", "Desc"), ("priority", "urgent"),
+            ("assignee", "dev-1"), ("room", "rm-1"), ("goal", "G"), ("outcome", "O"), ("status", "in_progress"),
+        ]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [pool.submit(tickets.update_ticket, self.r, target, actor=f"w-{i}", **{k: v}) for i, (k, v) in enumerate(updates)]
+            for f in futs:
+                f.result()
+        got = tickets.get_ticket(self.r, target)
+        for k, v in updates:
+            self.assertEqual(got[k], v)
+
+        left = tickets.add_ticket(self.r, "Left", actor="u", status="review")
+        right = tickets.add_ticket(self.r, "Right", actor="u", status="review")
+        movers = [tickets.add_ticket(self.r, f"M-{i}", actor="u", status="backlog")["id"] for i in range(8)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda tid: tickets.move_ticket(self.r, tid, "review", actor="u", after=left["id"], before=right["id"]), movers))
+        col = tickets.list_tickets(self.r, status="review")
+        self.assertEqual(len(col), 10)
+        self.assertEqual((col[0]["id"], col[-1]["id"]), (left["id"], right["id"]))
+        ranks = [t["rank"] for t in col]
+        self.assertEqual(ranks, sorted(set(ranks)))
+
+        chat = tickets.add_chat(self.r, "Concurrent", actor="u")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            msgs = list(pool.map(lambda i: tickets.say(self.r, chat["id"], f"m-{i}", actor="u"), range(12)))
+        self.assertEqual(len({m["id"] for m in msgs}), 12)
+        self.assertEqual(len(tickets.get_chat(self.r, chat["id"])["messages"]), 12)
 
 
 if __name__ == "__main__":
