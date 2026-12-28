@@ -27,9 +27,56 @@ function roomNames() {
   return [...new Set(names)].filter(Boolean).sort()
 }
 
+const inOrder = (a, b) => a.step - b.step || a.rank - b.rank
+
+// The tickets that `id` depends on. `value` is their ids as comma separated text, like the value of an input.
+function dependencies(id, room) {
+  const chosen = el('div', 'chips')
+  const add = select('Add a ticket to wait for', [])
+  const node = el('fieldset', 'dependencies', chosen, add)
+  node.setAttribute('aria-label', 'Waits for')
+  let ids = []
+  node.show = () => {
+    list(chosen, ids, tid => tid, tid => {
+      const open = button(tid, () => {
+        const ticket = state.tickets.find(t => t.id === tid)
+        if (ticket) editor('ticket', ticket)
+      }, 'plain')
+      const chip = el('span', 'chip', open, button('×', () => {
+        ids = ids.filter(other => other !== tid)
+        node.show()
+        add.focus()
+      }, 'plain', 'Remove ' + tid))
+      chip.update = () => {
+        const ticket = state.tickets.find(t => t.id === tid)
+        open.title = ticket ? ticket.title + ' · ' + statuses[ticket.status] : ''
+        chip.classList.toggle('done', ticket?.status === 'done')
+      }
+      return chip
+    })
+    const free = state.tickets.filter(t => t.id !== id && !ids.includes(t.id))
+      .sort((a, b) => (b.room === room()) - (a.room === room()) || a.id.localeCompare(b.id, 'en', { numeric: true }))
+    options(add, [['', 'Add a ticket…'], ...free.map(t =>
+      [t.id, t.id + ' · ' + (t.title.length > 60 ? t.title.slice(0, 59) + '…' : t.title)])], '')
+  }
+  add.onchange = () => {
+    if (add.value) ids = [...ids, add.value]
+    node.show()
+  }
+  Object.defineProperty(node, 'value', {
+    get: () => ids.join(','),
+    set: text => {
+      ids = text.split(',').filter(Boolean)
+      node.show()
+    }
+  })
+  return node
+}
+
 function editor(type, item = {}, defaults = {}) {
   const ticket = type === 'ticket'
   const isGroup = type === 'group'
+  const id = item.id
   const chatOptions = () => [['', 'No chat'], ...state.chats.map(c => [c.id, c.title])]
   const fields = {}
   const labels = []
@@ -56,8 +103,13 @@ function editor(type, item = {}, defaults = {}) {
   if (ticket) {
     field('priority', priorities)
     field('assignee')
-    field('room')
+    const rooms = roomNames()
+    field('room', [['', id ? 'No room' : 'Choose a room'], ...rooms])
+    fields.room.required = !id && rooms.length > 0
     field('chat', chatOptions(), 'Planning chat')
+    fields.depends_on = dependencies(id, () => fields.room.value)
+    fields.depends_on.value = String(item.depends_on || '')
+    labels.push(el('div', 'wide label', 'Waits for', fields.depends_on))
   }
   field(type === 'chat' ? 'summary' : 'description', 'textarea')
   if (isGroup) {
@@ -69,7 +121,6 @@ function editor(type, item = {}, defaults = {}) {
     field('goal', 'textarea', 'Hopes to achieve')
     field('outcome', 'textarea', 'Achieved')
   }
-  const id = item.id
   const initial = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.value]))
   const edit = form(id ? 'Save changes' : 'Create', async () => {
     const values = {}
@@ -103,22 +154,32 @@ function editor(type, item = {}, defaults = {}) {
       redraw()
     })
     links.append(roomLink, chatLink)
+    const neededBy = el('div', 'chips')
     function updateLinks() {
       roomLink.hidden = !fields.room.value
       chatLink.hidden = !fields.chat.value
     }
-    fields.room.oninput = fields.chat.onchange = updateLinks
+    fields.room.onchange = fields.chat.onchange = updateLinks
     updateLinks()
     const comment = input('Add a comment', 'textarea')
     comment.required = true
     const activity = detail('ticket', { id }, (node, { ticket }) => {
       for (const [key, field] of Object.entries(fields)) {
-        if (document.activeElement === field || field.value !== initial[key]) continue
+        if (field.contains(document.activeElement) || field.value !== initial[key]) continue
+        const value = String(ticket[key])
         if (key === 'group') options(field, groupOptions(state.groups), ticket.group)
         else if (key === 'chat') options(field, chatOptions(), ticket.chat)
-        else if (field.value !== ticket[key]) field.value = ticket[key]
+        else if (key === 'room') options(field, [['', 'No room'], ...roomNames()], ticket.room)
+        else if (field.value !== value) field.value = value
         initial[key] = field.value
       }
+      const dependents = state.tickets.filter(t => t.depends_on.includes(id))
+      neededBy.hidden = !dependents.length
+      neededBy.replaceChildren(muted('Needed by'), ...dependents.map(t => {
+        const open = button(t.id, () => editor('ticket', state.tickets.find(other => other.id === t.id)), 'plain chip')
+        open.title = t.title
+        return open
+      }))
       updateLinks()
       list(node, ticket.activity.map((a, i) => ({ ...a, i })), a => a.i, () =>
         changed(el('article'), a => [
@@ -126,7 +187,7 @@ function editor(type, item = {}, defaults = {}) {
           el('p', '', a.text || (a.field ? a.field + ': ' + a.old + ' → ' + a.new : a.kind))
         ]), 'No activity yet')
     })
-    body.append(links, el('h3', '', 'Activity'), activity, form('Comment', async () => {
+    body.append(links, neededBy, el('h3', '', 'Activity'), activity, form('Comment', async () => {
       const text = comment.value
       if (await act('ticket_comment', { id, text }) && comment.value === text) comment.value = ''
     }, comment))
@@ -207,7 +268,8 @@ function ticketCard(ticket) {
     row(el('code', '', t.id), el('span', 'priority ' + (priorities.includes(t.priority) ? t.priority : ''), t.priority)),
     el('b', '', t.title),
     row(dot(t.category?.color), muted(t.category?.name || 'Ungrouped'),
-      el('code', 'owner', t.assignee || '—'))
+      el('code', 'owner', t.assignee || '—')),
+    ...t.waiting_on.length ? [el('small', 'waits', 'Waits for ' + t.waiting_on.join(', '))] : []
   ])
 }
 
@@ -254,9 +316,10 @@ function column([status, label], filters) {
   const name = input('Ticket title')
   name.required = true
   name.maxLength = 200
+  const room = select('Room', [['', 'Choose a room']])
   const quick = form('Add', async () => {
     const value = name.value
-    if (await act('ticket_add', { title: value, status, group: group || '',
+    if (await act('ticket_add', { title: value, status, room: room.value, group: group || '',
       priority: filters.priority.value || 'medium', assignee: filters.owner.value || '' })) {
       if (value === name.value) {
         name.value = ''
@@ -264,7 +327,7 @@ function column([status, label], filters) {
         add.focus()
       }
     }
-  }, name, button('Cancel', () => quick.hidden = true))
+  }, name, room, button('Cancel', () => quick.hidden = true))
   quick.hidden = true
   const add = button('+', () => {
     node.parentNode.scrollTop = 0
@@ -288,6 +351,9 @@ function column([status, label], filters) {
   node.update = tickets => {
     const filtered = tickets.filter(t => t.status === status).sort((a, b) => a.rank - b.rank)
     count.textContent = filtered.length
+    const rooms = roomNames()
+    options(room, [['', 'Choose a room'], ...rooms])
+    room.required = rooms.length > 0
     list(cards, filtered, byId, ticketCard, 'No tickets')
   }
   return node
@@ -365,9 +431,16 @@ export function board() {
   return view
 }
 
+function planTickets(node, tickets, placeholder) {
+  const sorted = [...tickets].sort(inOrder)
+  const steps = sorted.some(t => t.step > 1)
+  list(node, sorted.map(t => ({ ...t, steps })), byId, linkedTicket, placeholder)
+}
+
 function linkedTicket({ id }) {
   return changed(button('', () => editor('ticket', state.tickets.find(t => t.id === id)), 'linked'), t => [
-    row(el('code', '', t.id), muted(statuses[t.status])), el('b', '', t.title),
+    row(el('code', '', t.id), ...t.steps ? [el('span', 'step', 'Step ' + t.step)] : [], muted(statuses[t.status])),
+    el('b', '', t.title), ...t.depends_on.length ? [el('small', 'waits', 'After ' + t.depends_on.join(', '))] : [],
     el('h4', '', 'Hopes to achieve'), t.goal || 'No goal recorded',
     el('h4', '', 'Achieved'), t.outcome || (t.status === 'done' ? 'No outcome recorded' : 'Not finished yet')
   ])
@@ -403,7 +476,7 @@ function chatView(id) {
     current = chat
     heading.textContent = chat.title
     summary.textContent = chat.status + (chat.summary ? ' · ' + chat.summary : '')
-    list(linked, state.tickets.filter(t => t.chat === id), byId, linkedTicket, 'No tickets linked')
+    planTickets(linked, state.tickets.filter(t => t.chat === id), 'No tickets linked')
   }
   return node
 }
@@ -424,7 +497,7 @@ function groupView(id) {
     list(chats, g.chats, byId, ({ id }) => changed(button('', () => openPlan({ chat: id }), 'linked'), c => [
       row(el('b', '', c.title), muted(c.status + ' · ' + c.message_count + ' messages')), c.summary
     ]), 'No chats in this group')
-    list(tickets, g.tickets, byId, linkedTicket, 'No tickets in this group')
+    planTickets(tickets, g.tickets, 'No tickets in this group')
   }
   return node
 }
@@ -462,7 +535,7 @@ export function planning() {
     const inRoom = item => item.room === room
     const here = [...state.groups, ungrouped].map(g => ({
       ...g,
-      tickets: state.tickets.filter(t => inRoom(t) && t.group === g.id).sort((a, b) => a.rank - b.rank),
+      tickets: state.tickets.filter(t => inRoom(t) && t.group === g.id),
       chats: state.chats.filter(c => inRoom(c) && c.group === g.id)
     })).filter(g => g.tickets.length || g.chats.length || !g.id || !g.ticket_count && !g.chat_count)
     chat = state.chats.find(c => inRoom(c) && c.id === plan.chat)

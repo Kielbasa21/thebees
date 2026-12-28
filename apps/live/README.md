@@ -22,6 +22,9 @@ tickets.
 The checkboxes in the collapsible section above the board's groups choose which statuses the ticket counts beside the
 groups include. They do not hide any columns.
 
+Each ticket names the room it comes from and the tickets it waits for. Planning sorts tickets by step: those on step 1
+wait for nothing in the plan, and tickets on the same step do not wait for each other.
+
 ## Jobs
 
 The Machines tab lists the builds, tests and measurements that agents run with `thebees job run`: what is running and

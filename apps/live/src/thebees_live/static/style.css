@@ -147,7 +147,18 @@ dialog > .row { position: sticky; top: 0; background: var(--surface); border-bot
 .panel-body > *, form > *, .fields { margin-bottom: 12px }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
 .wide, .conversation form textarea { grid-column: 1/-1 }
-label { display: block; font-size: 12px; color: var(--dim) }
+label, .label { display: block; font-size: 12px; color: var(--dim) }
+.dependencies { border: 0; padding: 0; margin: 5px 0 0 }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.dependencies .chips { margin-bottom: 6px }
+.chip { border: 1px solid var(--line); border-radius: 5px; font-size: 12px; color: var(--ink) }
+.chip.done > :first-child { color: var(--dim); text-decoration: line-through }
+.waits { display: block; font-size: 11px; color: var(--dim) }
+.ticket .waits { margin-top: 7px }
+.linked .waits { margin: -10px 0 12px }
+.dependencies select, .column select { width: 100% }
+.column select { margin-bottom: 8px }
+.step { font-size: 11px; color: var(--ink) }
 label :is(input:not([type=checkbox]), select, textarea), textarea, .column input {
   display: block; width: 100%; margin-top: 3px; color: var(--ink); font-size: 14px;
 }

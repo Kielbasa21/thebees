@@ -85,6 +85,14 @@ thebees ticket comment BEE-12 --as <id> "Draft PR up; running tests"
 thebees ticket set BEE-12 --as <id> --status review --outcome "Implemented fix and added regression test"
 ```
 
+A new ticket needs the room it comes from. Name the tickets that must be finished first with `--depends-on`, so a plan
+shows its order:
+
+```bash
+thebees ticket add "Load a saved game" --as <id> --room <room> --depends-on BEE-12,BEE-13
+thebees ticket list --room <room> --ordered
+```
+
 When `THEBEES_AGENT` is set, `--as` must match that agent, and destructive verbs (`rm`, `group-rm`) are refused.
 
 ## Run long commands as jobs
@@ -95,6 +103,9 @@ Every agent on a machine shares one queue for builds, test suites and measuremen
 thebees job run --as <id> --room <room> --kind test --title "Workspace tests" -- cargo test
 thebees job list
 ```
+
+Always pass `--as` and `--room`, also through a build script that calls `thebees job run` for you, so the job shows whose
+it is. Only spawned workers can leave them out: theirs are already set.
 
 Four jobs run at once and a `measure` runs alone, so the command may wait first: give it a long timeout or run it in the
 background. It exits with the command's code. The title is shown to everyone, so keep secrets out of it. Run quick

@@ -23,7 +23,7 @@ DEFAULT_DESK_ROOM = "live-desk"
 _GROUP_FIELDS = ("name", "color", "description")
 _TICKET_FIELDS = (
     "title", "description", "group", "status", "priority",
-    "assignee", "room", "chat", "goal", "outcome", "rank",
+    "assignee", "room", "chat", "goal", "outcome", "depends_on", "rank",
 )
 _CHAT_FIELDS = ("group", "room", "title", "summary", "status")
 _SETTINGS_FIELDS = ("tracker_enabled", "tracked_rooms", "desk_room")
@@ -130,6 +130,15 @@ def _check_fields(fields, allowed, label):
         raise ValueError(f"unknown {label} field(s): {', '.join(unknown)}")
 
 
+def _check_depends_on(value):
+    """Ticket ids, as a list or comma separated text, in the form they are stored: comma separated, oldest first."""
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(",") if part.strip()]
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("depends_on must be a list of ticket ids")
+    return ",".join(sorted({_check_id(tid, "depends_on") for tid in value}, key=lambda tid: (_num_id(tid), tid)))
+
+
 def _format_rank(value: float) -> str:
     return f"{float(value):.17g}"
 
@@ -153,6 +162,8 @@ def _validate_ticket_fields(fields: dict) -> dict:
             out[k] = _check_choice(v, PRIORITIES, "priority")
         elif k in ("group", "assignee", "room", "chat"):
             out[k] = _check_id(v, k, allow_empty=True)
+        elif k == "depends_on":
+            out[k] = _check_depends_on(v)
         elif k == "rank":
             out[k] = _check_rank(v)
     return out
@@ -229,6 +240,34 @@ local function col_tickets(p, status, exclude_id)
     return a.id < b.id
   end)
   return items
+end
+local function each_id(text)
+  return string.gmatch(text or "", "[^,]+")
+end
+-- Why `tid` cannot depend on the tickets in `text`: one is unknown, or already waits for `tid`.
+local function bad_depends_on(p, tid, text)
+  for dep in each_id(text) do
+    if redis.call("EXISTS", p .. ":live:ticket:" .. dep) == 0 then
+      return {"not_found", "unknown ticket: " .. dep}
+    end
+    if dep == tid then
+      return {"bad_input", tid .. " cannot depend on itself"}
+    end
+    local seen, stack = {[dep] = true}, {dep}
+    while #stack > 0 do
+      local id = table.remove(stack)
+      for before in each_id(redis.call("HGET", p .. ":live:ticket:" .. id, "depends_on") or "") do
+        if before == tid then
+          return {"bad_input", tid .. " cannot depend on " .. dep .. ", which already waits for " .. tid}
+        end
+        if not seen[before] then
+          seen[before] = true
+          stack[#stack + 1] = before
+        end
+      end
+    end
+  end
+  return nil
 end
 """
 
@@ -366,6 +405,8 @@ end
 if data.chat ~= "" and redis.call("EXISTS", p .. ":live:chat:" .. data.chat) == 0 then
   return {"not_found", "unknown chat: " .. data.chat}
 end
+local bad = bad_depends_on(p, "", data.depends_on)
+if bad then return bad end
 local tid = "BEE-" .. tostring(redis.call("INCR", p .. ":live:seq:ticket"))
 data.id = tid
 if not has_rank then
@@ -408,6 +449,10 @@ if fields.chat ~= nil and fields.chat ~= "" then
   if redis.call("EXISTS", p .. ":live:chat:" .. fields.chat) == 0 then
     return {"not_found", "unknown chat: " .. fields.chat}
   end
+end
+if fields.depends_on ~= nil then
+  local bad = bad_depends_on(p, tid, fields.depends_on)
+  if bad then return bad end
 end
 local old_status = redis.call("HGET", key, "status") or ""
 local append_status = (fields.status ~= nil and fields.status ~= old_status and fields.rank == nil)
@@ -560,7 +605,7 @@ bump(p)
 return {"ok", tid}
 """
 
-# ARGV: p, tid
+# ARGV: p, tid, now, cap
 _LUA_DELETE_TICKET = _LUA_PREAMBLE + """
 local p, tid = ARGV[1], ARGV[2]
 local key = p .. ":live:ticket:" .. tid
@@ -569,6 +614,20 @@ if redis.call("EXISTS", key) == 0 then
 end
 redis.call("DEL", key, p .. ":live:activity:" .. tid)
 redis.call("SREM", p .. ":live:tickets", tid)
+local now, cap = ARGV[3], tonumber(ARGV[4])
+for _, other in ipairs(redis.call("SMEMBERS", p .. ":live:tickets")) do
+  local other_key = p .. ":live:ticket:" .. other
+  local old = redis.call("HGET", other_key, "depends_on") or ""
+  local kept = {}
+  for dep in each_id(old) do
+    if dep ~= tid then kept[#kept + 1] = dep end
+  end
+  local new = table.concat(kept, ",")
+  if new ~= old then
+    redis.call("HSET", other_key, "depends_on", new, "updated_at", now)
+    push_activity(p, other, {at = now, actor = "system", kind = "changed", field = "depends_on", old = old, new = new, text = ""}, cap)
+  end
+end
 bump(p)
 return {"ok", tid}
 """
@@ -691,6 +750,7 @@ def _ticket_from_hash(data: dict) -> dict:
         "chat": data.get("chat", ""),
         "goal": data.get("goal", ""),
         "outcome": data.get("outcome", ""),
+        "depends_on": [tid for tid in data.get("depends_on", "").split(",") if tid],
         "created_by": data.get("created_by", ""),
         "created_at": data.get("created_at", ""),
         "updated_at": data.get("updated_at", ""),
@@ -743,7 +803,40 @@ def _load_all_tickets(r, prefix: str) -> list[dict]:
         pipe.hgetall(k_ticket(tid, prefix))
     items = [_ticket_from_hash(h) for h in pipe.execute() if h]
     items.sort(key=_ticket_sort_key)
+    _add_order(items)
     return items
+
+
+def _add_order(items: list[dict]) -> None:
+    """Give each ticket `waiting_on`, its unfinished dependencies (none once it is done), and `step`, one more than its
+    latest dependency's.
+
+    Tickets sorted by step are in an order they can be done in; those on the same step do not wait for each other."""
+    by_id = {t["id"]: t for t in items}
+
+    def step(ticket):
+        if "step" not in ticket:
+            ticket["step"] = 1  # ends the walk if damaged data holds a loop
+            ticket["step"] += max((step(by_id[tid]) for tid in ticket["depends_on"] if tid in by_id), default=0)
+        return ticket["step"]
+
+    for ticket in items:
+        step(ticket)
+        ticket["waiting_on"] = [] if ticket["status"] == "done" else [
+            tid for tid in ticket["depends_on"] if tid in by_id and by_id[tid]["status"] != "done"
+        ]
+
+
+def in_order(items: list[dict]) -> list[dict]:
+    """Tickets in the order to do them: dependencies first, then as they already were."""
+    return sorted(items, key=lambda t: t["step"])
+
+
+def _load_ticket(r, tid: str, prefix: str) -> dict:
+    for ticket in _load_all_tickets(r, prefix):
+        if ticket["id"] == tid:
+            return ticket
+    raise KeyError(f"unknown ticket: {tid}")
 
 
 def _load_all_chats_meta(r, prefix: str) -> list[dict]:
@@ -868,11 +961,8 @@ def list_tickets(r, *, status=None, group=None, room=None, chat=None, assignee=N
 def get_ticket(r, tid) -> dict:
     clean_tid = _check_id(tid, "ticket id")
     p = store.key_prefix()
-    h = r.hgetall(k_ticket(clean_tid, p))
-    if not h:
-        raise KeyError(f"unknown ticket: {clean_tid}")
+    ticket = _load_ticket(r, clean_tid, p)
     raw_act = r.lrange(k_activity(clean_tid, p), 0, -1)
-    ticket = _ticket_from_hash(h)
     ticket["activity"] = [json.loads(item) for item in raw_act]
     return ticket
 
@@ -895,6 +985,7 @@ def add_ticket(r, title, *, actor, **fields) -> dict:
         "chat": clean_fields.get("chat", ""),
         "goal": clean_fields.get("goal", ""),
         "outcome": clean_fields.get("outcome", ""),
+        "depends_on": clean_fields.get("depends_on", ""),
         "created_by": clean_actor,
         "created_at": now,
         "updated_at": now,
@@ -906,9 +997,7 @@ def add_ticket(r, title, *, actor, **fields) -> dict:
         json.dumps(payload), int(has_rank), RANK_STEP, now, clean_actor, ACTIVITY_CAP,
     )
     _raise_lua_err(res)
-    tid = res[1]
-    h = r.hgetall(k_ticket(tid, p))
-    return _ticket_from_hash(h)
+    return _load_ticket(r, res[1], p)
 
 
 def update_ticket(r, tid, *, actor, **fields) -> dict:
@@ -922,10 +1011,7 @@ def update_ticket(r, tid, *, actor, **fields) -> dict:
         json.dumps(clean_fields), now, clean_actor, ACTIVITY_CAP, RANK_STEP,
     )
     _raise_lua_err(res)
-    h = r.hgetall(k_ticket(clean_tid, p))
-    if not h:
-        raise KeyError(f"unknown ticket: {clean_tid}")
-    return _ticket_from_hash(h)
+    return _load_ticket(r, clean_tid, p)
 
 
 def move_ticket(r, tid, status, *, actor, before=None, after=None) -> dict:
@@ -946,10 +1032,7 @@ def move_ticket(r, tid, status, *, actor, before=None, after=None) -> dict:
         RANK_STEP, now, clean_actor, ACTIVITY_CAP,
     )
     _raise_lua_err(res)
-    h = r.hgetall(k_ticket(clean_tid, p))
-    if not h:
-        raise KeyError(f"unknown ticket: {clean_tid}")
-    return _ticket_from_hash(h)
+    return _load_ticket(r, clean_tid, p)
 
 
 def comment_ticket(r, tid, text, *, actor) -> dict:
@@ -979,7 +1062,7 @@ def delete_ticket(r, tid, *, actor) -> dict:
     clean_tid = _check_id(tid, "ticket id")
     _check_id(actor, "actor")
     p = store.key_prefix()
-    res = r.eval(_LUA_DELETE_TICKET, 0, p, clean_tid)
+    res = r.eval(_LUA_DELETE_TICKET, 0, p, clean_tid, store.now_iso(), ACTIVITY_CAP)
     _raise_lua_err(res)
     return {"id": clean_tid, "deleted": True}
 
@@ -1006,7 +1089,7 @@ def get_chat(r, cid) -> dict:
         raise KeyError(f"unknown chat: {clean_cid}")
     raw_msgs = r.lrange(k_messages(clean_cid, p), 0, -1)
     msgs = [json.loads(m) for m in raw_msgs]
-    ticket_items = [t for t in _load_all_tickets(r, p) if t["chat"] == clean_cid]
+    ticket_items = in_order([t for t in _load_all_tickets(r, p) if t["chat"] == clean_cid])
     ticket_ids = [t["id"] for t in ticket_items]
     chat = _chat_from_hash(h, len(msgs), ticket_ids)
     chat["messages"] = msgs

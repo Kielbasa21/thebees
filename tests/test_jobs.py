@@ -140,7 +140,9 @@ class RunTests(JobCase):
         self.assertEqual(len(json.loads(self.cli("job", "list", "--json")[1])["recent"]), 23)
 
     def test_a_missing_command_is_127(self):
-        self.assertEqual(self.cli("job", "run", "--title", "x", "--", "/no/such/program")[0], 127)
+        code, _, err = self.cli("job", "run", "--title", "x", "--", "/no/such/program")
+        self.assertEqual(code, 127)
+        self.assertIn("pass --room and --as", err)
         self.assertEqual(self.recent()[0]["state"], "failed")
 
     def test_runs_without_redis(self):

@@ -31,6 +31,7 @@ CSP = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 
 SEND_KINDS = ("msg", "question", "fyi")
 TICKET_FIELDS = (
     "title", "description", "group", "status", "priority", "assignee", "room", "chat", "goal", "outcome",
+    "depends_on",
 )
 # Not the mimetypes registry: it is process-wide, and other modules change it.
 CONTENT_TYPES = {

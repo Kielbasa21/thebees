@@ -224,6 +224,10 @@ def run(args):
         _say(f"run: {exc}")
         return 2
 
+    missing = [flag for flag, value in (("--room", job["room"]), ("--as", job["agent"])) if not value]
+    if missing and not os.environ.get(NESTED_ENV):
+        _say(f"run: pass {' and '.join(missing)} so the job shows whose it is")
+
     early, running, done = [], [], threading.Event()
 
     def on_signal(signum, _frame):
