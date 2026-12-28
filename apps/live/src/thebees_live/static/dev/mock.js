@@ -2,6 +2,8 @@ import { statuses, priorities } from '../ui.js'
 
 const now = Date.now()
 const ago = minutes => new Date(now - minutes * 60000).toISOString()
+const job = (n, state, kind, title, more) => ({ id: 'job-' + n, machine: 'studio', kind, title, agent: 'dev-' + n,
+  room: 'web', ticket: '', folder: '/work/web', state, created: ago(n), started: '', ended: '', exit_code: '', ...more })
 const meta = { created_by: 'web', created_at: ago(300), updated_at: ago(5) }
 const groups = ['Runtime', 'Dashboard', 'CLI', 'Storage', 'Docs', 'Experiments'].map((name, i) => ({
   name, id: 'g-' + i, color: ['teal', 'violet', 'blue', 'orange', 'pink', 'amber'][i],
@@ -74,7 +76,14 @@ const data = {
   settings: { tracker_enabled: true, tracked_rooms: ['runtime'], desk_room: 'live-desk' }, assistants,
   machines: [{ id: 'local', name: 'Studio', model: 'Mac Studio', chip: 'Apple M4 Max', os: 'macOS',
     cores: 16, memory_bytes: 64 * 2 ** 30, memory_used_bytes: 37 * 2 ** 30, load: [4.8, 3.5, 3.2],
-    disk_total: 2 ** 40, disk_free: 620 * 2 ** 30, uptime_s: 93200, online: true, this_machine: true, rooms: 2, workers: 8 }],
+    disk_total: 2 ** 40, disk_free: 620 * 2 ** 30, uptime_s: 93200, online: true, this_machine: true, rooms: 2, workers: 8,
+    jobs: {
+      active: [job(9, 'running', 'measure', 'Frame time, 200 tiles', { started: ago(3) }),
+        job(10, 'waiting', 'test', 'Workspace tests', { ticket: 'BEE-3' })],
+      recent: [job(8, 'failed', 'build', 'Release build', { started: ago(22), ended: ago(9), exit_code: '101' }),
+        job(7, 'done', 'test', 'Panel tests', { started: ago(95), ended: ago(20), exit_code: '0' }),
+        job(6, 'lost', 'other', 'Asset import', { started: ago(200), ended: ago(130) })]
+    } }],
   resources: {
     rooms, totals: { rooms: 2, workers: 8, working: 4, waiting: 2, blocked: 2, cost_usd: 8.4 },
     archived_rooms: [{ room: 'preview', title: 'First build', archive_id: 'a1', archived_at: ago(620), messages: 2 }],

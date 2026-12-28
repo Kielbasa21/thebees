@@ -25,6 +25,7 @@ _LAZY_SUBMODULES = {
     "session_model": "thebees.session_model",
     "thebees_config": "thebees.config",
     "tickets": "thebees.tickets",
+    "jobs": "thebees.jobs",
 }
 
 
@@ -1648,6 +1649,25 @@ def cmd_ticket(r, args):
     return 2
 
 
+def _job_row(job):
+    tl = store.terminal_line
+    who = "/".join(tl(job[k]) for k in ("room", "agent") if job[k]) or "-"
+    ended = f"  exit {tl(job['exit_code'])}" if job["exit_code"] else ""
+    return "  ".join([
+        tl(job["id"]), tl(job["state"]), tl(job["kind"]), who, tl(job["ended"] or job["started"] or job["created"]), tl(job["title"]),
+    ]) + ended
+
+
+def cmd_job(r, args):
+    found = _lazy("jobs").snapshot(r)
+    if args.json:
+        print(json.dumps(found, ensure_ascii=False))
+    else:
+        for job in found["active"] + found["recent"]:
+            print(_job_row(job))
+    return 0
+
+
 def cmd_plan(r, args):
     tickets = _lazy("tickets")
     action = args.plan_action
@@ -2020,6 +2040,18 @@ def build_parser():
     options.add_argument("--port", type=int, default=8765, help="bind port (default: 8765; falls back if busy)")
     options.add_argument("--no-open", action="store_true", help="print the URL without opening a browser tab")
 
+    job = commands.add_parser("job", parents=[shared], help="run long commands through this machine's shared queue", allow_abbrev=False)
+    job_sub = job.add_subparsers(dest="job_action", required=True)
+    p = job_sub.add_parser("run", parents=[shared], allow_abbrev=False, usage="%(prog)s --title TEXT [options] -- CMD ARGS...",
+                           help="wait for a turn, run the command after `--`, and exit with its code")
+    p.add_argument("--title", required=True, help="what it does, shown to everyone (the command itself is never stored)")
+    p.add_argument("--kind", choices=("build", "test", "measure", "other"), default="build",
+                   help="up to four jobs run at once; a measure runs alone (default: build)")
+    p.add_argument("--as", dest="as_agent", type=store.ident, default=None, help="your agent id (default: THEBEES_AGENT)")
+    p.add_argument("--room", type=store.room_arg, default=argparse.SUPPRESS, help="the room it belongs to (default: THEBEES_ROOM)")
+    p.add_argument("--ticket", default=None, help="the ticket it belongs to")
+    job_sub.add_parser("list", parents=[shared], allow_abbrev=False, help="running, waiting and recent jobs on this machine")
+
     tkt = commands.add_parser("ticket", parents=[shared], help="manage tickets and ticket groups (no room needed)", allow_abbrev=False)
     tkt_sub = tkt.add_subparsers(dest="ticket_action", required=True)
 
@@ -2174,6 +2206,7 @@ DISPATCH = {
     "roster": cmd_roster,
     "ticket": cmd_ticket,
     "plan": cmd_plan,
+    "job": cmd_job,
     "local": lambda r, args: _lazy("local").cmd_local(r, args),
 }
 
@@ -2185,7 +2218,7 @@ OPTIONS_WITH_VALUE = (
 
 
 def split_tail_command(argv):
-    """Split `-- CMD ARGS...` for verbs that wrap an external command (`headroom tee`, `mutate`).
+    """Split `-- CMD ARGS...` for verbs that wrap an external command (`headroom tee`, `job run`, `mutate`).
 
     Splits only at the first `--`, so literal `--` inside `CMD ARGS...` is preserved verbatim."""
     if "--" not in argv:
@@ -2197,7 +2230,7 @@ def split_tail_command(argv):
         elif not argv[i].startswith("-"):
             words.append(argv[i])
         i += 1
-    if words[:2] == ["headroom", "tee"] or words[:1] == ["mutate"]:
+    if words[:2] in (["headroom", "tee"], ["job", "run"]) or words[:1] == ["mutate"]:
         return argv[:cut], argv[cut + 1:]
     return argv, []
 
@@ -2208,7 +2241,7 @@ split_tee_command = split_tail_command
 def _uses_room(args):
     if args.cmd in (
         "doctor", "gc", "init", "selfupdate", "self-update", "rates", "ratings",
-        "rooms", "board", "view", "office", "live", "ticket", "plan", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
+        "rooms", "board", "view", "office", "live", "ticket", "plan", "job", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
     ):
         return False
     if args.cmd == "panel" and getattr(args, "panel_action", None) == "check":
@@ -2325,6 +2358,8 @@ def main(argv=None):
     if args.cmd == "mutate":
         from thebees import mutate
         return mutate.cmd_mutate(args)
+    if args.cmd == "job" and args.job_action == "run":
+        return _lazy("jobs").run(args)
     if args.cmd == "rates":
         return cmd_rates(args)
     if args.cmd == "doctor":

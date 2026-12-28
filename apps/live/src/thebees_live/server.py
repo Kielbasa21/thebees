@@ -16,7 +16,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from thebees import spawn, store, tickets
+from thebees import jobs, spawn, store, tickets
 from thebees_live import machines, resources
 from thebees_live.assistants import ACTOR, SEATS, Assistants, SpawnFailed
 
@@ -123,6 +123,7 @@ class Runtime:
                 **self._board[1],
                 "version": version,
                 "settings": settings,
+                "machines": [{**machine, "jobs": jobs.snapshot(r)} for machine in self._machines[1]],
                 "assistants": self.assistants.status(r, settings["desk_room"]),
                 "resources": self._resources.build(r),
                 "redis_available": True,

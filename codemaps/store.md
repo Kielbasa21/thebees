@@ -19,6 +19,7 @@ Source: `src/thebees/store.py` (with `src/thebees/wakeups.py` for wake modeling)
 | `store.py::k_spawn_lock(room)` / `k_pool_lock(pool)` | Lock | Distributed spawn & local-pool slot serialization |
 | `store.py::archive_*` | Parallel keys | Archived copies under `archive_prefix` keyed by `<room>:<epoch-ms>` (`ARCHIVE_ID_RE`) |
 | `tickets.py::k_*` | `<prefix>:live:*` | Global tickets, chats, the groups both share, messages, capped activity (200), version counter, and live settings; disjoint from room/archive/clear/gc keys |
+| `jobs.py::k_*` | `<prefix>:live:job*` | Job hashes, 30 s alive keys, and per-machine active queue (list order is the queue) and recent (20) lists |
 
 ## Member Privacy & State Constants
 

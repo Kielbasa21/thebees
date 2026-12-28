@@ -18,7 +18,7 @@ import fakeredis
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "apps" / "live" / "src"))
 
-from thebees import store, tickets  # noqa: E402
+from thebees import jobs, store, tickets  # noqa: E402
 from thebees_live import assistants, machines, resources, server  # noqa: E402
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -306,6 +306,13 @@ class HTTPTests(LiveCase):
         _, _, data = self.request("GET", f"/api/room?room=alpha&archive={aid}")
         self.assertEqual(json.loads(data)["posts"][0]["body"], "kept")
 
+    def test_the_machine_lists_its_jobs(self):
+        self.assertEqual(self.state()["machines"][0]["jobs"], {"active": [], "recent": []})
+        jobs.add(self.r, jobs.new_job("Unit tests", "test", agent="dev", room="web"))
+        self.runtime.invalidate()
+        (job,) = self.state()["machines"][0]["jobs"]["active"]
+        self.assertEqual((job["title"], job["state"], job["agent"]), ("Unit tests", "waiting", "dev"))
+
     def test_redis_down_keeps_the_page_up(self):
         self.ok("ticket_add", title="kept")
         self.server_state.connected = False
@@ -314,6 +321,7 @@ class HTTPTests(LiveCase):
         self.assertEqual((state["ok"], state["redis_available"], state["tickets"]), (True, False, []))
         self.assertIn("ConnectionError", state["redis_error"])
         self.assertEqual(len(state["machines"]), 1)
+        self.assertNotIn("jobs", state["machines"][0])
         self.assertEqual(self.action("ticket_add", title="lost")[0], 503)
         self.assertEqual(self.request("GET", "/api/ticket?id=BEE-1")[0], 503)
         self.server_state.connected = True

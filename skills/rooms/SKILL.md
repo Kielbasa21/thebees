@@ -86,3 +86,16 @@ thebees ticket set BEE-12 --as <id> --status review --outcome "Implemented fix a
 ```
 
 When `THEBEES_AGENT` is set, `--as` must match that agent, and destructive verbs (`rm`, `group-rm`) are refused.
+
+## Run long commands as jobs
+
+Every agent on a machine shares one queue for builds, test suites and measurements. Run anything over about a minute through it:
+
+```bash
+thebees job run --as <id> --room <room> --kind test --title "Workspace tests" -- cargo test
+thebees job list
+```
+
+Four jobs run at once and a `measure` runs alone, so the command may wait first: give it a long timeout or run it in the
+background. It exits with the command's code. The title is shown to everyone, so keep secrets out of it. Run quick
+commands and servers directly. If your brief names another build script, use that.

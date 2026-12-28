@@ -36,6 +36,8 @@ _STRIPPED_CHILD_ENV = (
     "SWARM_ROOM",
     "THEBEES_URL",
     "THEBEES_BASE",
+    "THEBEES_JOB",
+    "THEBEES_JOB_RUN",
 )
 _STRIPPED_CHILD_ENV_PREFIXES = ("THEBEES_CLIMB_", "CLIMB_STUDIO_")
 _ZERO_TOOLS_DISALLOWED = "Bash,Read,Edit,Write,WebFetch,WebSearch,NotebookEdit,Task,Agent"

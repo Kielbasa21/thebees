@@ -117,7 +117,8 @@ git worktree add ../repo-worktrees/auth-db -b thebees/auth-db main
 ```
 
 3. **Write standalone brief files** for each worker containing: goal, owned files (and "do NOT touch" bounds),
-   `plan-invariants.md` (if any), acceptance criteria, exact test/lint commands, commit expectations, a pre-`done`
+   `plan-invariants.md` (if any), acceptance criteria, exact test/lint commands (those over about a minute through
+   `thebees job run --title "<what>" -- <command>`, see `/rooms`), commit expectations, a pre-`done`
    self-deslop step (`thebees panel-check --base <base> --workspace .` to clear `slop_signals` before committing),
    instruction to write scratch/probe files with your file-write tool rather than a shell heredoc, and instruction to
    finish with `thebees send --room "$R" --from <id> --to coordinator --kind done` naming its branch, full HEAD SHA, and
