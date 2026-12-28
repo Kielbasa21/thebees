@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="live-token" content="__LIVE_CSRF_TOKEN__">
+  <title>thebees · Live</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <strong>
+      <svg viewBox="0 0 30 22" width="30" height="22" aria-hidden="true">
+        <path fill="#eee" d="M7 0h6v3h3V0h6v6h-3v2H9V6H7z"/>
+        <path fill="#ffbf38" d="M0 12h4V9h4v10H4v-4H0zm11-3h4v10h-4zm7 0h7v3h3v5h-3v2h-7z"/>
+        <path d="M22 12h3v3h-3z"/>
+      </svg>thebees
+    </strong>
+    <nav aria-label="Workspace">
+      <a href="#board">Board</a>
+      <a href="#planning">Planning</a>
+      <a href="#machines">Machines</a>
+      <a href="#resources">Resources</a>
+    </nav>
+    <span id="connection" role="status">Connecting…</span>
+  </header>
+  <main>Loading workspace…</main>
+  <dialog aria-labelledby="heading"></dialog>
+  <div id="error" role="alert" hidden></div>
+</body>
+</html>
