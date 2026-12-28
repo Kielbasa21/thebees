@@ -83,29 +83,66 @@ function openWorker(room, agent) {
   worker.update()
 }
 
+// Collapsed sections and hidden rooms survive live updates, tab changes and reloads.
+const prefs = { toggled: [], hidden: [] }
+try {
+  const saved = JSON.parse(localStorage.getItem('thebees.resources'))
+  for (const name in prefs) if (Array.isArray(saved?.[name])) prefs[name] = saved[name]
+} catch { /* Storage is blocked or damaged: use the defaults. */ }
+function remember(name, item, on) {
+  prefs[name] = prefs[name].filter(old => old !== item)
+  if (on) prefs[name].push(item)
+  try {
+    localStorage.setItem('thebees.resources', JSON.stringify(prefs))
+  } catch { /* The choice still holds until the page reloads. */ }
+}
+// `toggled` holds the sections that differ from their default.
+function collapsible(id, body, open = true) {
+  const toggle = button('', () => {
+    body.hidden = !body.hidden
+    toggle.setAttribute('aria-expanded', String(!body.hidden))
+    remember('toggled', id, body.hidden === open)
+  }, 'collapse')
+  body.hidden = prefs.toggled.includes(id) === open
+  toggle.setAttribute('aria-expanded', String(!body.hidden))
+  return toggle
+}
+function workers(room, label, placeholder, open) {
+  const body = el('div')
+  const toggle = collapsible(JSON.stringify([room, label]), body, open)
+  const node = el('div', 'workers', el('h3', '', toggle), body)
+  node.update = members => {
+    toggle.textContent = label + ' · ' + members.length
+    list(body, members, m => m.agent, m =>
+      changed(button('', () => openWorker(room, m.agent), 'member'), item => [
+        el('span', '', el('b', '', item.agent), muted([item.role, item.model || item.harness].filter(Boolean).join(' · '))),
+        el('b', item.state === 'blocked' ? 'alert' : item.state === 'working' ? 'ok' : '',
+          (item.present || item.state === 'retired' ? '' : 'Away · ') + item.state),
+        el('span', '', item.doing || '—', el('span', 'danger', item.failure_reason || '')),
+        el('code', '', (item.tokens_in ?? '—') + ' in / ' + (item.tokens_out ?? '—') + ' out'),
+        el('code', '', (item.cost_estimated ? '~' : '') + money(item.cost_usd))
+      ]), placeholder)
+  }
+  return node
+}
+
 function roomView({ room }) {
-  const heading = el('h2')
   const goal = el('p')
   const tracks = el('div', 'tracks')
-  const members = el('div')
+  const active = workers(room, 'Active and waiting workers', 'No active or waiting workers', true)
+  const retired = workers(room, 'Retired workers', 'No retired workers', false)
   const feed = el('div', 'recent')
-  const node = el('section', 'room', row(heading, button('Posts & message', () => openRoom(room))),
-    goal, tracks, el('h3', '', 'Workers'), members, el('h3', '', 'Recent posts'), feed)
+  const body = el('div', '', goal, tracks, active, retired, el('h3', '', 'Recent posts'), feed)
+  const heading = collapsible(JSON.stringify([room]), body)
+  const node = el('section', 'room', row(el('h2', '', heading), button('Posts & message', () => openRoom(room))), body)
   node.update = r => {
     heading.textContent = [room, r.title, money(r.cost_usd)].filter(Boolean).join(' · ')
     goal.textContent = [r.goal, r.goal_subtitle].filter(Boolean).join('\n') || 'No goal set'
     list(tracks, r.tracks, t => t.name, () => changed(el('div'), t => [
       row(t.name, muted(t.done + ' / ' + t.total)), meter(t.done, t.total, t.name)
     ]), 'No tracks')
-    list(members, r.members, m => m.agent, m =>
-      changed(button('', () => openWorker(room, m.agent), 'member'), item => [
-        el('span', '', el('b', '', item.agent), muted([item.role, item.model || item.harness].filter(Boolean).join(' · '))),
-        el('b', item.state === 'blocked' ? 'alert' : item.state === 'working' ? 'ok' : '',
-          (item.present ? '' : 'Away · ') + item.state),
-        el('span', '', item.doing || '—', el('span', 'danger', item.failure_reason || '')),
-        el('code', '', (item.tokens_in ?? '—') + ' in / ' + (item.tokens_out ?? '—') + ' out'),
-        el('code', '', (item.cost_estimated ? '~' : '') + money(item.cost_usd))
-      ]), 'No workers')
+    active.update(r.members.filter(m => m.state !== 'retired'))
+    retired.update(r.members.filter(m => m.state === 'retired'))
     posts(feed, r.recent_posts)
   }
   return node
@@ -114,9 +151,11 @@ function roomView({ room }) {
 export function resources() {
   const totals = el('div', 'stats')
   const seats = el('div', 'seats')
+  const filter = el('fieldset', 'filter')
+  filter.setAttribute('aria-label', 'Rooms to show')
   const rooms = el('div')
   const archive = el('div')
-  const view = el('div', 'monitor', totals, el('h3', '', 'Seat quotas'), seats, rooms,
+  const view = el('div', 'monitor', totals, el('h3', '', 'Seat quotas'), seats, el('h3', '', 'Rooms'), filter, rooms,
     el('h3', '', 'Archived rooms'), archive)
   view.update = () => {
     const r = state.resources
@@ -130,7 +169,17 @@ export function resources() {
         meter(w.used_pct, 100, w.label), muted('Resets ' + time(w.resets_at)))),
       muted(s.note || '')
     ]), r.headroom.ok ? 'No seats' : 'Quota data unavailable')
-    list(rooms, r.rooms, item => item.room, roomView, 'No active rooms')
+    list(filter, r.rooms, item => item.room, ({ room }) => {
+      const check = input('Show ' + room, 'checkbox')
+      check.checked = !prefs.hidden.includes(room)
+      check.onchange = () => {
+        remember('hidden', room, !check.checked)
+        view.update()
+      }
+      return el('label', 'row', check, room)
+    })
+    list(rooms, r.rooms.filter(item => !prefs.hidden.includes(item.room)), item => item.room, roomView,
+      r.rooms.length ? 'All rooms are hidden' : 'No active rooms')
     list(archive, r.archived_rooms, a => JSON.stringify([a.room, a.archive_id]), a =>
       changed(button('', () => openRoom(a.room, a.archive_id), 'archive'), item =>
         [item.room, muted(item.title), muted(item.messages + ' posts · ' + time(item.archived_at))]), 'No archives')
