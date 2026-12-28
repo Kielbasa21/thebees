@@ -135,8 +135,42 @@ def ahead_of(r, job):
     return []
 
 
+def _explain(active):
+    """Say on each waiting job what it waits for, and on each job in the way how many it blocks and why.
+
+    Follows the rules of `ahead_of`."""
+    blocked = {}  # blocking job id: {reason: number of jobs}
+    for i, job in enumerate(active):
+        older = active[:i]
+        if job["state"] != "waiting" or not older:
+            continue
+        measures = [o for o in older if o["kind"] == "measure"]
+        if measures:
+            ahead, blocks = measures, "measurements run alone"
+            waits = blocks
+        elif job["kind"] == "measure":
+            ahead, blocks = older, "a waiting measurement has to run alone"
+            waits = "this measurement has to run alone"
+        elif len(older) >= SLOTS:
+            ahead, blocks = older, f"only {SLOTS} jobs run at once"
+            waits = blocks
+        else:
+            continue
+        more = f" and {len(ahead) - 1} more" if len(ahead) > 1 else ""
+        job["waits"] = f"Waiting for “{ahead[0]['title']}”{more}: {waits}"
+        for other in ahead:
+            reasons = blocked.setdefault(other["id"], {})
+            reasons[blocks] = reasons.get(blocks, 0) + 1
+    for job in active:
+        if job["id"] in blocked:
+            job["blocks"] = "; ".join(f"Blocking {n} job{'s' if n > 1 else ''}: {why}"
+                                      for why, n in blocked[job["id"]].items())
+
+
 def snapshot(r, machine=None):
-    """{"active": [...], "recent": [...]} for one machine, in queue order and newest first. Changes nothing."""
+    """{"active": [...], "recent": [...]} for one machine, in queue order and newest first. Changes nothing.
+
+    Active jobs that block others or wait for others say so in `blocks` and `waits`."""
     machine = machine or machine_id()
     active = r.lrange(k_active(machine), 0, -1)
     recent = [job_id for job_id in r.lrange(k_recent(machine), 0, -1) if job_id not in active]
@@ -153,6 +187,7 @@ def snapshot(r, machine=None):
         if job["state"] in ("waiting", "running") and not alive:
             job["state"] = "lost"
         out["active" if job["state"] in ("waiting", "running") else "recent"].append(job)
+    _explain(out["active"])
     return out
 
 

@@ -1696,6 +1696,9 @@ def cmd_job(r, args):
     else:
         for job in found["active"] + found["recent"][:20]:
             print(_job_row(job))
+            for note in ("blocks", "waits"):
+                if job.get(note):
+                    print(f"        {store.terminal_line(job[note])}")
     return 0
 
 

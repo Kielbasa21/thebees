@@ -38,7 +38,8 @@ function jobRows(node, jobs, none) {
     title.title = j.folder
     return [el('b', { failed: 'danger', lost: 'danger', running: 'ok' }[j.state] || '', j.state), muted(j.kind), title,
       muted([j.room, j.agent, j.ticket].filter(Boolean).join(' · ') || '—'),
-      muted((j.place ? 'no. ' + j.place + ' · ' : '') + j.when)]
+      muted((j.place ? 'no. ' + j.place + ' · ' : '') + j.when),
+      ...[j.blocks && el('span', 'note', j.blocks), j.waits && el('span', 'note muted', j.waits)].filter(Boolean)]
   }), none)
 }
 const PAGE = 10
