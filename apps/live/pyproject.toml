@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thebees-live"
+version = "0.1.0"
+description = "Optional local web page for thebees: tickets, planning chats, machines and rooms."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "thebees>=0.1.0",
+]
+
+[project.scripts]
+thebees-live = "thebees_live.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+thebees_live = [
+    "prompts/*.md",
+    "static/*",
+    "static/**/*",
+]

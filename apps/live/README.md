@@ -1,0 +1,31 @@
+# thebees-live
+
+A local web page for pending work: a ticket board, planning chats, this machine and the thebees rooms.
+
+```bash
+thebees live install
+thebees live            # http://127.0.0.1:8765/  (--port, --host, --no-open)
+```
+
+From a checkout, without installing:
+
+```bash
+PYTHONPATH=src:apps/live/src python -m thebees_live.server --no-open
+```
+
+## Access
+
+The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the
+token embedded in the page. Anything done in the page is recorded as the actor `web`. There is no login: other
+users of the same machine can open the page.
+
+## Tracker and planner
+
+Both are ordinary thebees workers in the desk room (`live-desk`).
+
+- **tracker** runs on `claude-haiku-5-5`. While it is switched on, the server sends it the new `done`, `question`,
+  `verdict`, `blocked` and `msg` posts of the tracked rooms, at most one digest a minute, and it keeps the tickets
+  current. Switching it on starts from the newest post, not from old history.
+- **planner** is started from a planning chat ("ask the planner"); its model comes from the thebees config.
+
+Their spend shows on the page. Starting them from inside a macOS sandbox fails, as `thebees spawn` does.
