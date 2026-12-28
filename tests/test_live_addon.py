@@ -232,9 +232,13 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["status"], "planned")
 
-        # Unknown / bad input exit codes.
-        rc, _, _ = self._run(["ticket", "show", "BEE-999"])
+        # Unknown / bad input exit codes (no repr quotes on KeyError messages).
+        rc, _, err = self._run(["ticket", "show", "BEE-999"])
         self.assertEqual(rc, 1)
+        self.assertEqual(err.strip(), "thebees ticket show: unknown ticket: BEE-999")
+        rc, _, err = self._run(["plan", "show", "PLAN-999"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.strip(), "thebees plan show: unknown chat: PLAN-999")
         rc, _, _ = self._run(["ticket", "show", "../bad"])
         self.assertEqual(rc, 2)
 
