@@ -79,10 +79,15 @@ const data = {
     disk_total: 2 ** 40, disk_free: 620 * 2 ** 30, uptime_s: 93200, online: true, this_machine: true, rooms: 2, workers: 8,
     jobs: {
       active: [job(9, 'running', 'measure', 'Frame time, 200 tiles', { started: ago(3) }),
-        job(10, 'waiting', 'test', 'Workspace tests', { ticket: 'BEE-3' })],
+        job(10, 'waiting', 'test', 'Workspace tests', { ticket: 'BEE-3' }),
+        ...Array.from({ length: 13 }, (_, i) => job(11 + i, 'waiting', ['build', 'test', 'measure'][i % 3], 'Queued check ' + (i + 1),
+          { room: ['runtime', 'web'][i % 2] }))],
       recent: [job(8, 'failed', 'build', 'Release build', { started: ago(22), ended: ago(9), exit_code: '101' }),
         job(7, 'done', 'test', 'Panel tests', { started: ago(95), ended: ago(20), exit_code: '0' }),
-        job(6, 'lost', 'other', 'Asset import', { started: ago(200), ended: ago(130) })]
+        job(6, 'lost', 'other', 'Asset import', { started: ago(200), ended: ago(130) }),
+        ...Array.from({ length: 24 }, (_, i) => job(100 - i, ['done', 'done', 'failed', 'cancelled'][i % 4],
+          ['build', 'test', 'other'][i % 3], 'Earlier job ' + (i + 1),
+          { room: ['runtime', 'web'][i % 2], started: ago(215 + i * 9), ended: ago(210 + i * 9), exit_code: i % 4 === 2 ? '1' : '0' }))]
     } }],
   resources: {
     rooms, totals: { rooms: 2, workers: 8, working: 4, waiting: 2, blocked: 2, cost_usd: 8.4 },

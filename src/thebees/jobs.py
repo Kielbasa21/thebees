@@ -19,7 +19,7 @@ from thebees import store, tickets
 
 KINDS = ("build", "test", "measure", "other")
 SLOTS = 4  # jobs that may run at once; a measurement runs alone
-KEEP_RECENT = 20
+KEEP_RECENT = 200
 BEAT_SECS = 5
 LOST_SECS = 30
 POLL_SECS = 1

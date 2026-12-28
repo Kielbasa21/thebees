@@ -1663,7 +1663,7 @@ def cmd_job(r, args):
     if args.json:
         print(json.dumps(found, ensure_ascii=False))
     else:
-        for job in found["active"] + found["recent"]:
+        for job in found["active"] + found["recent"][:20]:
             print(_job_row(job))
     return 0
 

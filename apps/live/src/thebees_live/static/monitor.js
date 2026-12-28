@@ -1,5 +1,5 @@
 import { state, detail, panel, act } from './app.js'
-import { el, input, button, row, muted, form, list, changed, money, time, select } from './ui.js'
+import { el, input, button, row, muted, form, list, changed, money, time, select, options } from './ui.js'
 
 function stat(label, value, cls = '') {
   return el('div', 'stat ' + cls, muted(label), el('strong', '', value ?? '—'))
@@ -31,19 +31,68 @@ const jobTimes = {
   cancelled: j => time(j.ended),
   lost: j => 'stopped reporting' + (j.ended ? ' · ' + time(j.ended) : '')
 }
-function jobRow(j) {
-  const state = el('b', { failed: 'danger', lost: 'danger', running: 'ok' }[j.state] || '', j.state)
-  const title = el('span', '', j.title)
-  title.title = j.folder
-  return el('div', 'job', state, muted(j.kind), title,
-    muted([j.room, j.agent, j.ticket].filter(Boolean).join(' · ') || '—'), muted(jobTimes[j.state]?.(j) ?? ''))
+function jobRows(node, jobs, none) {
+  // The time is part of the item, so a row is redrawn when its minutes change.
+  list(node, jobs.map(j => ({ ...j, when: jobTimes[j.state]?.(j) ?? '' })), j => j.id, () => changed(el('div', 'job'), j => {
+    const title = el('span', '', j.title)
+    title.title = j.folder
+    return [el('b', { failed: 'danger', lost: 'danger', running: 'ok' }[j.state] || '', j.state), muted(j.kind), title,
+      muted([j.room, j.agent, j.ticket].filter(Boolean).join(' · ') || '—'),
+      muted((j.place ? 'no. ' + j.place + ' · ' : '') + j.when)]
+  }), none)
 }
-function jobList(label, jobs, none) {
-  return [el('h3', '', label), ...(jobs.length ? jobs.map(jobRow) : [muted(none)])]
+const PAGE = 10
+function jobSection(id, label, none, results) {
+  const search = input('Search ' + label.toLowerCase(), 'search')
+  search.placeholder = 'Search'
+  const room = select('Room', [['', 'All rooms']])
+  const kind = select('Kind', [['', 'All kinds'], 'build', 'test', 'measure', 'other'])
+  const result = select('Result', [['', 'All results'], ...results])
+  result.hidden = !results.length
+  const filters = el('div', 'toolbar', search, room, kind, result)
+  const rows = el('div')
+  const range = muted('')
+  range.role = 'status'
+  const previous = button('Previous', () => turn(-1))
+  const next = button('Next', () => turn(1))
+  const pager = el('div', 'row pager', previous, next, range)
+  const body = el('div', '', filters, rows, pager)
+  const toggle = collapsible(id, body)
+  const node = el('div', 'jobs', el('h3', '', toggle), body)
+  let jobs = [], page = 0
+  function draw() {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean)
+    const found = jobs.filter(j => (!room.value || j.room === room.value) && (!kind.value || j.kind === kind.value) &&
+      (!result.value || j.state === result.value) &&
+      words.every(word => [j.title, j.room, j.agent, j.ticket, j.id].join(' ').toLowerCase().includes(word)))
+    const last = Math.max(0, Math.ceil(found.length / PAGE) - 1)
+    page = Math.min(page, last)
+    const start = page * PAGE
+    toggle.textContent = label + ' · ' + (found.length < jobs.length ? found.length + ' of ' : '') + jobs.length
+    filters.hidden = !jobs.length
+    jobRows(rows, found.slice(start, start + PAGE), jobs.length ? 'No jobs match these filters' : none)
+    pager.hidden = !last
+    previous.disabled = !page
+    next.disabled = page === last
+    range.textContent = (start + 1) + '–' + Math.min(start + PAGE, found.length) + ' of ' + found.length
+  }
+  function turn(step) {
+    page += step
+    draw()
+  }
+  filters.oninput = () => {
+    page = 0
+    draw()
+  }
+  node.update = items => {
+    jobs = items
+    options(room, [['', 'All rooms'], ...new Set(jobs.map(j => j.room).filter(Boolean).sort())])
+    draw()
+  }
+  return node
 }
-export function machines() {
-  const view = el('div', 'monitor')
-  view.update = () => list(view, state.machines, m => m.id, () => changed(el('section', 'machine'), m => [
+function machineView() {
+  const info = changed(el('div'), m => [
     row(el('h1', '', m.name || m.id), muted(m.this_machine ? 'This Mac' : 'Remote'),
       el('b', m.online ? 'ok' : 'danger', m.online ? 'Online' : 'Offline')),
     el('p', 'muted', [m.model, m.chip, m.os].filter(Boolean).join(' · ')),
@@ -52,10 +101,27 @@ export function machines() {
       stat('Uptime', m.uptime_s == null ? null : Math.floor(m.uptime_s / 3600) + 'h ' +
         Math.floor(m.uptime_s % 3600 / 60) + 'm')),
     storage('Memory', m.memory_used_bytes, m.memory_bytes),
-    storage('Disk', m.disk_free == null ? null : m.disk_total - m.disk_free, m.disk_total),
-    ...(m.jobs ? [...jobList('Jobs', m.jobs.active, 'Nothing running or waiting'),
-      ...(m.jobs.recent.length ? jobList('Recently finished', m.jobs.recent) : [])] : [])
-  ]), 'No machines reporting')
+    storage('Disk', m.disk_free == null ? null : m.disk_total - m.disk_free, m.disk_total)
+  ])
+  const running = el('div')
+  const queue = jobSection('jobs.queue', 'Queue', 'Nothing is waiting', [])
+  const finished = jobSection('jobs.finished', 'Recently finished', 'Nothing has finished yet',
+    ['done', 'failed', 'cancelled', 'lost'])
+  const work = el('div', '', el('h3', '', 'Running'), running, queue, finished)
+  const node = el('section', 'machine', info, work)
+  node.update = ({ jobs, ...machine }) => {
+    info.update(machine)
+    work.hidden = !jobs
+    if (!jobs) return
+    jobRows(running, jobs.active.filter(j => j.state === 'running'), 'Nothing is running')
+    queue.update(jobs.active.filter(j => j.state === 'waiting').map((j, i) => ({ ...j, place: i + 1 })))
+    finished.update(jobs.recent)
+  }
+  return node
+}
+export function machines() {
+  const view = el('div', 'monitor')
+  view.update = () => list(view, state.machines, m => m.id, machineView, 'No machines reporting')
   return view
 }
 

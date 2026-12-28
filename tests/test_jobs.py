@@ -133,6 +133,12 @@ class RunTests(JobCase):
         self.assertEqual(code, 0)
         self.assertIn("web/dev", out)
 
+    def test_the_printed_list_stops_at_20_finished_jobs(self):
+        for _ in range(23):
+            jobs.finish(self.r, self.job(), "done", 0)
+        self.assertEqual(len(self.cli("job", "list")[1].splitlines()), 20)
+        self.assertEqual(len(json.loads(self.cli("job", "list", "--json")[1])["recent"]), 23)
+
     def test_a_missing_command_is_127(self):
         self.assertEqual(self.cli("job", "run", "--title", "x", "--", "/no/such/program")[0], 127)
         self.assertEqual(self.recent()[0]["state"], "failed")
