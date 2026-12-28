@@ -25,7 +25,8 @@ groups include. They do not hide any columns.
 ## Jobs
 
 The Machines tab lists the builds, tests and measurements that agents run with `thebees job run`: what is running and
-for how long, what is waiting, and the last 20 that finished. Only titles are shown, never commands.
+for how long, the queue in order, and the last 200 that finished. The queue and the finished jobs can be collapsed,
+searched and filtered, ten to a page. Only titles are shown, never commands.
 
 ## Access
 

@@ -183,6 +183,9 @@ pre { padding: 12px; background: var(--bg); overflow: auto; max-height: 50vh }
 .machine .stats { margin: 22px 0 }
 .machine .stat:nth-child(4) { grid-column: span 2 }
 .job { display: grid; grid-template-columns: 74px 64px 2fr 1.4fr 1.3fr; gap: 14px; padding: 7px 0; border-top: 1px solid var(--line) }
+.jobs .toolbar { padding: 2px 0 10px; border: 0 }
+.pager { padding-top: 10px; border-top: 1px solid var(--line) }
+.pager button:disabled { cursor: default }
 .storage, .tracks, .window { margin-top: 16px }
 progress { width: 100%; accent-color: var(--green); height: 10px }
 .seats { grid-template-columns: repeat(auto-fit,minmax(min(260px,100%),1fr)) }
