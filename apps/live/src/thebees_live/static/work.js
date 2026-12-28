@@ -33,7 +33,7 @@ function editor(type, item = {}, defaults = {}) {
   if (type === 'group') field('color', colors)
   if (!isGroup) {
     field('group', groupOptions(groups))
-    field('status', ticket ? Object.entries(statuses) : ['open', 'planned', 'done'])
+    if (ticket || item.id) field('status', ticket ? Object.entries(statuses) : ['open', 'planned', 'done'])
   }
   if (ticket) {
     field('priority', priorities)

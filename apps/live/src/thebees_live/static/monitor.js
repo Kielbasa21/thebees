@@ -36,7 +36,7 @@ export function machines() {
 }
 
 function posts(node, data) {
-  list(node, data, p => p.id, () => changed(el('article'), p => [
+  list(node, [...data].reverse(), p => p.id, () => changed(el('article'), p => [
     row(el('b', ['question', 'blocked'].includes(p.kind) ? 'alert' : 'tag', p.kind),
       el('code', '', p.from + ' → ' + p.to), muted(time(p.ts_ms))),
     muted([p.topic, p.status, p.cc?.length ? 'cc ' + p.cc : ''].filter(Boolean).join(' · ')),
