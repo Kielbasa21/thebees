@@ -103,19 +103,19 @@ class Runtime:
             self._machines = (time.monotonic(), machines.collect())
         state = {
             "ok": True, "version": 0, "ts_ms": int(time.time() * 1000), "redis_available": False, "redis_error": "",
-            "groups": [], "tickets": [], "plan_groups": [], "chats": [], "machines": self._machines[1],
+            "groups": [], "tickets": [], "chats": [], "machines": self._machines[1],
             "assistants": [], "resources": resources.empty(),
             "settings": {"tracker_enabled": False, "tracked_rooms": [], "desk_room": tickets.DEFAULT_DESK_ROOM},
         }
         try:
             r = self.redis()
+            tickets.merge_plan_groups(r)
             # Read the version first: a write that lands during the reads is picked up by the next build.
             version = tickets.version(r)
             if not self._board or self._board[0] != version:
                 self._board = (version, {
                     "groups": tickets.list_groups(r),
                     "tickets": tickets.list_tickets(r),
-                    "plan_groups": tickets.list_plan_groups(r),
                     "chats": tickets.list_chats(r),
                 })
             settings = tickets.get_settings(r)
@@ -200,7 +200,8 @@ class Runtime:
 
     def _do_group_add(self, r, args):
         _check(args, "name", "color", "description")
-        return {"group": tickets.add_group(r, args.pop("name", ""), actor=ACTOR, **args)}
+        name, description = args.pop("name", ""), args.pop("description", "")
+        return {"group": tickets.add_group(r, name, description=description, actor=ACTOR, **args)}
 
     def _do_group_update(self, r, args):
         _check(args, "id", "name", "color", "description")
@@ -235,26 +236,13 @@ class Runtime:
         _check(args, "id")
         return tickets.delete_ticket(r, _text(args, "id"), actor=ACTOR)
 
-    def _do_plan_group_add(self, r, args):
-        _check(args, "name", "description")
-        return {"plan_group": tickets.add_plan_group(r, args.pop("name", ""), actor=ACTOR, **args)}
-
-    def _do_plan_group_update(self, r, args):
-        _check(args, "id", "name", "description")
-        fields = {k: v for k, v in args.items() if k != "id"}
-        return {"plan_group": tickets.update_plan_group(r, _text(args, "id"), **fields)}
-
-    def _do_plan_group_delete(self, r, args):
-        _check(args, "id", "move_to")
-        return tickets.delete_plan_group(r, _text(args, "id"), move_to=args.get("move_to"))
-
     def _do_chat_add(self, r, args):
-        _check(args, "title", "group", "summary")
+        _check(args, "title", "group", "room", "summary")
         return {"chat": tickets.add_chat(r, args.pop("title", ""), actor=ACTOR, **args)}
 
     def _do_chat_update(self, r, args):
         _check(args, "id", "fields")
-        fields = _fields(args, "title", "summary", "status", "group")
+        fields = _fields(args, "title", "summary", "status", "group", "room")
         return {"chat": tickets.update_chat(r, _text(args, "id"), actor=ACTOR, **fields)}
 
     def _do_chat_delete(self, r, args):

@@ -170,7 +170,7 @@ class HTTPTests(LiveCase):
         self.assertEqual(self.spawns, [])
 
     def test_ticket_and_group_actions(self):
-        group = self.ok("group_add", name="Web", color="teal", actor="mallory")["group"]
+        group = self.ok("group_add", name="Web", color="teal", description="Pages", actor="mallory")["group"]
         self.ok("group_update", id=group["id"], name="Page")
         first = self.ok("ticket_add", title="One", group=group["id"])["ticket"]
         second = self.ok("ticket_add", title="Two")["ticket"]
@@ -192,16 +192,18 @@ class HTTPTests(LiveCase):
         self.assertEqual(self.request("GET", "/api/ticket?id=BEE-99")[0], 404)
 
     def test_plan_actions(self):
-        group = self.ok("plan_group_add", name="Ideas")["plan_group"]
-        self.ok("plan_group_update", id=group["id"], description="later")
-        chat = self.ok("chat_add", title="Sync", group=group["id"])["chat"]
+        group = self.ok("group_add", name="Ideas", description="soon")["group"]
+        self.ok("group_update", id=group["id"], description="later")
+        chat = self.ok("chat_add", title="Sync", group=group["id"], room="hive")["chat"]
+        self.assertEqual(self.state()["groups"][0]["chat_count"], 1)
+        self.assertEqual(self.state()["chats"][0]["room"], "hive")
         self.ok("chat_update", id=chat["id"], fields={"summary": "soon"})
         self.ok("chat_say", id=chat["id"], body="hello")
         self.assertEqual((self.spawns, self.desk_posts()), ([], []))
         _, _, data = self.request("GET", f"/api/chat?id={chat['id']}")
         self.assertEqual(json.loads(data)["chat"]["messages"][0]["author"], "web")
         self.assertNotIn("messages", self.state()["chats"][0])
-        self.ok("plan_group_delete", id=group["id"], move_to="")
+        self.ok("group_delete", id=group["id"], move_to="")
         self.ok("chat_delete", id=chat["id"])
         self.assertEqual(self.state()["chats"], [])
 

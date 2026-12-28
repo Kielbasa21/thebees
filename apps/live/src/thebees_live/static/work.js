@@ -1,18 +1,28 @@
 import { el, button, input, select, options, form, row, muted, dot, list, changed,
-  empty, time, money, statuses, priorities, colors } from './ui.js'
+  time, money, statuses, priorities, colors } from './ui.js'
 import { state, act, panel, closePanel, detail, dragging, drag, redraw } from './app.js'
 import { openRoom } from './monitor.js'
 
 const byId = item => item.id
 const groupOptions = groups => [['', 'Ungrouped'], ...groups.map(g => [g.id, g.name])]
 const title = name => name[0].toUpperCase() + name.slice(1)
+const ungrouped = { id: '', name: 'Ungrouped', description: 'Work that no group covers yet.' }
 let group = null
-let chatId
+// `room` is the reader's choice; `shown` is the room on screen, which differs when that choice has gone away.
+const plan = { room: null, shown: '', group: null, chat: null }
+try {
+  plan.room = localStorage.getItem('thebees.planning')
+} catch { /* Storage is blocked: start with the first room that has work. */ }
+
+function roomNames() {
+  const names = [...state.resources.rooms.map(r => r.room).filter(name => name !== state.settings.desk_room),
+    ...state.settings.tracked_rooms, ...state.tickets.map(t => t.room), ...state.chats.map(c => c.room)]
+  return [...new Set(names)].filter(Boolean).sort()
+}
 
 function editor(type, item = {}, defaults = {}) {
   const ticket = type === 'ticket'
-  const isGroup = type.endsWith('group')
-  const groups = ticket || type === 'group' ? state.groups : state.plan_groups
+  const isGroup = type === 'group'
   const chatOptions = () => [['', 'No chat'], ...state.chats.map(c => [c.id, c.title])]
   const fields = {}
   const labels = []
@@ -30,9 +40,10 @@ function editor(type, item = {}, defaults = {}) {
     labels.push(el('label', wide ? 'wide' : '', label, control))
   }
   field(isGroup ? 'name' : 'title')
-  if (type === 'group') field('color', colors)
+  if (isGroup) field('color', colors)
   if (!isGroup) {
-    field('group', groupOptions(groups))
+    field('group', groupOptions(state.groups))
+    if (!ticket) field('room', [['', 'No room'], ...roomNames()])
     if (ticket || item.id) field('status', ticket ? Object.entries(statuses) : ['open', 'planned', 'done'])
   }
   if (ticket) {
@@ -42,6 +53,11 @@ function editor(type, item = {}, defaults = {}) {
     field('chat', chatOptions(), 'Planning chat')
   }
   field(type === 'chat' ? 'summary' : 'description', 'textarea')
+  if (isGroup) {
+    fields.description.required = true
+    fields.description.maxLength = 300
+    fields.description.placeholder = 'What belongs in this group, and what does not. Agents read this to file tickets.'
+  }
   if (ticket) {
     field('goal', 'textarea', 'Hopes to achieve')
     field('outcome', 'textarea', 'Achieved')
@@ -58,10 +74,10 @@ function editor(type, item = {}, defaults = {}) {
       if (edit.isConnected) closePanel()
     }
   }, el('div', 'fields', ...labels))
-  const body = panel(id && ticket ? id : (id ? 'Edit ' : 'New ') + type.replace('_', ' '), edit)
+  const body = panel(id && ticket ? id : (id ? 'Edit ' : 'New ') + type, edit)
   Object.values(fields)[0].focus()
   if (!id) return
-  const remove = button('Delete ' + type.replace('_', ' '), async () => {
+  const remove = button('Delete ' + type, async () => {
     let prompt = 'Delete ' + (item.name || item.title) + '?'
     if (isGroup) prompt += ' Contents will move to Ungrouped.'
     if (type === 'chat') prompt += ' Linked tickets will be unlinked.'
@@ -73,7 +89,8 @@ function editor(type, item = {}, defaults = {}) {
     const links = row(muted('Opened by ' + item.created_by + ' · ' + time(item.created_at)))
     const roomLink = button('View room', () => openRoom(fields.room.value))
     const chatLink = button('View plan', () => {
-      chatId = fields.chat.value
+      const chat = state.chats.find(c => c.id === fields.chat.value)
+      if (chat) Object.assign(plan, { room: chat.room, group: null, chat: chat.id })
       closePanel()
       location.hash = 'planning'
       redraw()
@@ -187,6 +204,20 @@ function ticketCard(ticket) {
   ])
 }
 
+function groupLine(id, click) {
+  const choose = button('', click, 'plain')
+  const line = el('div', 'group', choose)
+  if (id) line.append(button('···', () => editor('group', state.groups.find(g => g.id === id)), 'plain', 'Edit group'))
+  line.update = (g, count, selected) => {
+    choose.title = [g.name, g.description].filter(Boolean).join(' · ')
+    if (id) line.lastChild.setAttribute('aria-label', 'Edit group ' + g.name)
+    choose.replaceChildren(dot(g.color), el('span', '', g.name), muted(count))
+    if (g.description) choose.append(el('small', '', g.description))
+    choose.setAttribute('aria-pressed', String(selected))
+  }
+  return line
+}
+
 function clearDrop() {
   document.querySelectorAll('.before,.after,.target').forEach(n => n.classList.remove('before', 'after', 'target'))
 }
@@ -264,33 +295,31 @@ export function board() {
   const owner = select('Assignee', [])
   const priority = select('Priority', [['', 'All priorities'], ...priorities])
   const heading = el('h1')
+  const about = el('p', 'muted about')
   const columns = el('div', 'columns', ...Object.entries(statuses).map(s => column(s, { owner, priority })))
   const view = el('div', 'board', sidebar, el('div', 'workspace',
     el('div', 'toolbar', heading, search, owner, priority,
-      button('+ Ticket', () => editor('ticket', {}, { group: group || '', priority: 'medium' }), 'primary')), columns))
+      button('+ Ticket', () => editor('ticket', {}, { group: group || '', priority: 'medium' }), 'primary')), about, columns))
   view.update = () => {
     const categories = new Map(state.groups.map(g => [g.id, g]))
     if (group && !categories.has(group)) group = null
     const all = [{ id: null, name: 'All tickets', ticket_count: state.tickets.length },
-      { id: '', name: 'Ungrouped', ticket_count: state.tickets.filter(t => !t.group).length }, ...state.groups]
+      { ...ungrouped, ticket_count: state.tickets.filter(t => !t.group).length }, ...state.groups]
+    const current = all.find(g => g.id === group)
+    heading.textContent = current.name
+    about.textContent = current.description || ''
+    about.hidden = !current.description
     list(groups, all, byId, ({ id }) => {
-      const choose = button('', () => {
+      const line = groupLine(id, () => {
         group = id
         view.update()
-      }, 'plain')
-      const line = el('div', 'group', choose)
-      if (id) line.append(button('···', () => editor('group', state.groups.find(g => g.id === id)), 'plain', 'Edit group'))
+      })
       if (id !== null) dropZone(line, () => {
         line.classList.add('target')
         return ['ticket_update', { id: dragging, fields: { group: id } }]
       })
-      line.update = g => {
-        choose.title = [g.name, g.description].filter(Boolean).join(' · ')
-        if (id) line.lastChild.setAttribute('aria-label', 'Edit group ' + g.name)
-        choose.replaceChildren(dot(g.color), el('span', '', g.name), muted(g.ticket_count))
-        choose.setAttribute('aria-pressed', String(group === id))
-        if (group === id) heading.textContent = g.name
-      }
+      const { update } = line
+      line.update = g => update(g, g.ticket_count, group === id)
       return line
     })
     tracker.update()
@@ -313,6 +342,14 @@ export function board() {
   return view
 }
 
+function linkedTicket({ id }) {
+  return changed(button('', () => editor('ticket', state.tickets.find(t => t.id === id)), 'linked'), t => [
+    row(el('code', '', t.id), muted(statuses[t.status])), el('b', '', t.title),
+    el('h4', '', 'Hopes to achieve'), t.goal || 'No goal recorded',
+    el('h4', '', 'Achieved'), t.outcome || (t.status === 'done' ? 'No outcome recorded' : 'Not finished yet')
+  ])
+}
+
 function chatView(id) {
   const heading = el('h1')
   const summary = el('p', 'muted')
@@ -333,72 +370,107 @@ function chatView(id) {
     if (sent && text === body.value) body.value = ''
   }, body, note)
   const linked = el('div')
+  let current
   const conversation = el('section', 'conversation', row(heading,
     button('Edit chat', () => editor('chat', state.chats.find(c => c.id === id)))), summary, messages, composer)
   const node = el('div', 'chat', conversation, el('aside', '',
     row(el('h3', '', 'Linked tickets'), button('+ Ticket', () =>
-      editor('ticket', {}, { chat: id, priority: 'medium' }))), linked))
+      editor('ticket', {}, { chat: id, room: current.room, group: current.group, priority: 'medium' }))), linked))
   node.update = chat => {
+    current = chat
     heading.textContent = chat.title
     summary.textContent = chat.status + (chat.summary ? ' · ' + chat.summary : '')
-    list(linked, state.tickets.filter(t => t.chat === id), byId, t =>
-      changed(button('', () => editor('ticket', state.tickets.find(item => item.id === t.id)), 'linked'),
-        item => [
-          row(el('code', '', item.id), muted(statuses[item.status])), el('b', '', item.title),
-          el('h4', '', 'Hopes to achieve'), item.goal || 'No goal recorded',
-          el('h4', '', 'Achieved'), item.outcome || (item.status === 'done' ? 'No outcome recorded' : 'Not finished yet')
-        ]), 'No tickets linked')
+    list(linked, state.tickets.filter(t => t.chat === id), byId, linkedTicket, 'No tickets linked')
   }
   return node
 }
 
+function groupView(id) {
+  const heading = el('h1')
+  const about = el('p', 'muted')
+  const chats = el('div')
+  const tickets = el('div')
+  const defaults = () => ({ room: plan.shown, group: id })
+  const actions = [button('+ Chat', () => editor('chat', {}, defaults())),
+    button('+ Ticket', () => editor('ticket', {}, { ...defaults(), priority: 'medium' }), 'primary')]
+  const node = el('div', 'overview', el('div', 'toolbar', heading, ...actions), about,
+    el('h3', '', 'Planning chats'), chats, el('h3', '', 'Tickets'), tickets)
+  node.update = g => {
+    heading.textContent = g.name
+    about.textContent = g.description
+    list(chats, g.chats, byId, ({ id }) => changed(button('', () => openPlan({ chat: id }), 'linked'), c => [
+      row(el('b', '', c.title), muted(c.status + ' · ' + c.message_count + ' messages')), c.summary
+    ]), 'No chats in this group')
+    list(tickets, g.tickets, byId, linkedTicket, 'No tickets in this group')
+  }
+  return node
+}
+
+function openPlan(choice) {
+  Object.assign(plan, { group: null, chat: null }, choice)
+  redraw()
+}
+
 export function planning() {
+  const rooms = select('Room', [])
+  rooms.onchange = () => {
+    openPlan({ room: rooms.value })
+    try {
+      localStorage.setItem('thebees.planning', rooms.value)
+    } catch { /* The choice still holds until the page reloads. */ }
+  }
   const groups = el('div')
   const planner = assistant('planner')
-  const sidebar = el('aside', '', row(el('h3', '', 'Plans'),
-    button('+ Group', () => editor('plan_group'))), groups, planner)
+  const sidebar = el('aside', '', el('label', 'room-picker', 'Room', rooms), row(el('h3', '', 'Groups'),
+    button('+', () => editor('group'), 'plain', 'Add group')), groups, planner)
   const area = el('div', 'chat-area')
   const view = el('div', 'planning', sidebar, area)
+  let chat
+  let current
   view.update = () => {
-    const chat = state.chats.find(c => c.id === chatId) || state.chats[0]
-    chatId = chat?.id
-    list(groups, [...state.plan_groups, { id: '', name: 'Ungrouped' }], byId, ({ id }) => {
+    const items = [...state.tickets, ...state.chats]
+    const choices = roomNames()
+    if (!choices.length || items.some(item => !item.room)) choices.push('')
+    const room = choices.includes(plan.room) ? plan.room
+      : choices.find(name => items.some(item => item.room === name)) ?? choices[0]
+    plan.shown = room
+    options(rooms, choices.map(name => [name, name || 'No room']), room)
+
+    const inRoom = item => item.room === room
+    const here = [...state.groups, ungrouped].map(g => ({
+      ...g,
+      tickets: state.tickets.filter(t => inRoom(t) && t.group === g.id).sort((a, b) => a.rank - b.rank),
+      chats: state.chats.filter(c => inRoom(c) && c.group === g.id)
+    })).filter(g => g.tickets.length || g.chats.length || !g.id || !g.ticket_count && !g.chat_count)
+    chat = state.chats.find(c => inRoom(c) && c.id === plan.chat)
+    current = here.find(g => g.id === (chat ? chat.group : plan.group))
+      || here.find(g => g.tickets.length || g.chats.length) || here[0]
+
+    list(groups, here, byId, ({ id }) => {
+      const line = groupLine(id, () => openPlan({ group: id }))
       const chats = el('div')
-      const name = el('b')
-      const header = row(name, button('+', () => editor('chat', {}, { group: id }), 'plain', 'New chat'))
-      if (id) header.append(button('···', () =>
-        editor('plan_group', state.plan_groups.find(g => g.id === id)), 'plain', 'Edit plan group'))
-      const section = el('section', 'plan', header, chats)
+      const section = el('section', 'plan', line, chats)
       section.update = g => {
-        name.textContent = g.name
-        header.children[1].setAttribute('aria-label', 'New chat in ' + g.name)
-        if (id) header.lastChild.setAttribute('aria-label', 'Edit plan group ' + g.name)
-        list(chats, state.chats.filter(c => c.group === g.id), byId, c => {
-          const choose = button('', () => {
-            chatId = c.id
-            view.update()
-          }, 'plain')
+        line.update(g, g.tickets.length, !chat && g.id === current.id)
+        list(chats, g.chats, byId, ({ id }) => {
+          const choose = button('', () => openPlan({ chat: id }), 'plain')
           choose.update = item => {
             choose.textContent = item.title
-            choose.setAttribute('aria-pressed', String(item.id === chatId))
+            choose.setAttribute('aria-pressed', String(item.id === chat?.id))
           }
           return choose
-        }, 'No chats')
+        })
       }
       return section
     })
     planner.update()
-    if (!chat) {
-      area.replaceChildren(empty('Create a chat using + beside a plan group.'))
-      area.chatId = null
-    } else {
-      if (area.chatId !== chatId) {
-        area.chatId = chatId
-        area.replaceChildren(chatView(chatId))
-        area.querySelector('.detail').update()
-      }
-      area.firstChild.update(chat)
+    const shown = JSON.stringify([room, chat ? chat.id : current.id])
+    if (area.shown !== shown) {
+      area.shown = shown
+      area.replaceChildren(chat ? chatView(chat.id) : groupView(current.id))
+      area.querySelector('.detail')?.update()
     }
+    area.firstChild.update(chat || current)
   }
   return view
 }

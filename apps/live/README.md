@@ -13,6 +13,12 @@ From a checkout, without installing:
 PYTHONPATH=src:apps/live/src python -m thebees_live.server --no-open
 ```
 
+## Groups and rooms
+
+The board and planning share one set of groups. Each has a short description of what belongs in it, which the
+tracker and planner read to choose a group for a ticket. Planning shows one room at a time: its groups, chats and
+tickets.
+
 ## Access
 
 The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the

@@ -5,7 +5,14 @@ const ago = minutes => new Date(now - minutes * 60000).toISOString()
 const meta = { created_by: 'web', created_at: ago(300), updated_at: ago(5) }
 const groups = ['Runtime', 'Dashboard', 'CLI', 'Storage', 'Docs', 'Experiments'].map((name, i) => ({
   name, id: 'g-' + i, color: ['teal', 'violet', 'blue', 'orange', 'pink', 'amber'][i],
-  description: '', created_at: ago(500)
+  description: [
+    'Worker sessions, heartbeats and recovery. Not how they look on the page.',
+    'The live page: board, planning and resources.',
+    'Commands, flags and printed output.',
+    'Redis keys, scripts, archives and pruning.',
+    'Guides and reference pages. Not code comments.',
+    'Ideas we may throw away.'
+  ][i], created_at: ago(500)
 }))
 const titles = [
   'Resume interrupted worker sessions', 'Stream room activity into the board', 'Add filters to the roster command',
@@ -28,10 +35,8 @@ const tickets = Array.from({ length: 48 }, (_, i) => ({
   room: i % 2 ? 'live-web' : 'runtime', chat: i < 6 ? 'PLAN-1' : '',
   goal: 'Keep active work visible across reconnects.', outcome: i === 4 ? 'Setup tested on a clean Mac.' : ''
 }))
-const plan_groups = ['Reliability', 'Next release'].map((name, i) =>
-  ({ id: 'pg-' + i, name, created_at: ago(500), description: '' }))
 const chats = ['Recover after a disconnect', 'Worker lifecycle', 'Release checklist'].map((title, i) => ({
-  ...meta, title, id: 'PLAN-' + (i + 1), group: i < 2 ? 'pg-0' : 'pg-1', status: 'open',
+  ...meta, title, id: 'PLAN-' + (i + 1), group: i < 2 ? 'g-0' : 'g-1', room: i < 2 ? 'runtime' : 'live-web', status: 'open',
   summary: i ? '' : 'Plan recovery for the local development workflow.'
 }))
 const messages = new Map([['PLAN-1', [
@@ -65,7 +70,7 @@ const assistants = ['tracker', 'planner'].map(name => ({
   tokens_in: 1500, tokens_out: 120, cost_usd: .18, last_error: ''
 }))
 const data = {
-  ok: true, version: 1, ts_ms: now, redis_available: true, redis_error: '', groups, tickets, chats, plan_groups,
+  ok: true, version: 1, ts_ms: now, redis_available: true, redis_error: '', groups, tickets, chats,
   settings: { tracker_enabled: true, tracked_rooms: ['runtime'], desk_room: 'live-desk' }, assistants,
   machines: [{ id: 'local', name: 'Studio', model: 'Mac Studio', chip: 'Apple M4 Max', os: 'macOS',
     cores: 16, memory_bytes: 64 * 2 ** 30, memory_used_bytes: 37 * 2 ** 30, load: [4.8, 3.5, 3.2],
@@ -88,8 +93,10 @@ export function request(path, params, body) {
   const room = rooms.find(r => r.room === params.room)
   switch (path) {
     case 'state':
-      for (const g of groups) g.ticket_count = tickets.filter(t => t.group === g.id).length
-      for (const g of plan_groups) g.chat_count = chats.filter(c => c.group === g.id).length
+      for (const g of groups) {
+        g.ticket_count = tickets.filter(t => t.group === g.id).length
+        g.chat_count = chats.filter(c => c.group === g.id).length
+      }
       for (const c of chats) {
         c.tickets = tickets.filter(t => t.chat === c.id).map(t => t.id)
         c.message_count = messages.get(c.id)?.length || 0
@@ -118,7 +125,7 @@ function mutate({ action, id, ...args }) {
   const n = ++seq
   const at = new Date().toISOString()
   const type = action.slice(0, action.lastIndexOf('_'))
-  const items = { ticket: tickets, group: groups, chat: chats, plan_group: plan_groups }[type]
+  const items = { ticket: tickets, group: groups, chat: chats }[type]
   const item = items && find(items, id)
   const assistant = assistants.find(a => a.name === args.name)
   const fields = args.fields || args
@@ -155,11 +162,11 @@ function mutate({ action, id, ...args }) {
       return
     default:
       if (action.endsWith('_add')) {
-        const prefix = { group: 'g-', plan_group: 'pg-', chat: 'PLAN-' }[type]
+        const prefix = { group: 'g-', chat: 'PLAN-' }[type]
         items.push({ ...meta, id: prefix + n, ...args })
       } else if (action.endsWith('_delete')) {
         items.splice(items.indexOf(item), 1)
-        for (const child of type === 'plan_group' ? chats : tickets) {
+        for (const child of type === 'chat' ? tickets : [...tickets, ...chats]) {
           const key = type === 'chat' ? 'chat' : 'group'
           if (child[key] === id) child[key] = ''
         }

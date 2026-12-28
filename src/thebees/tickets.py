@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 
 from thebees import store
 
@@ -20,12 +21,11 @@ RANK_STEP = 1000.0
 DEFAULT_DESK_ROOM = "live-desk"
 
 _GROUP_FIELDS = ("name", "color", "description")
-_PLAN_GROUP_FIELDS = ("name", "description")
 _TICKET_FIELDS = (
     "title", "description", "group", "status", "priority",
     "assignee", "room", "chat", "goal", "outcome", "rank",
 )
-_CHAT_FIELDS = ("group", "title", "summary", "status")
+_CHAT_FIELDS = ("group", "room", "title", "summary", "status")
 _SETTINGS_FIELDS = ("tracker_enabled", "tracked_rooms", "desk_room")
 
 _ID_NUM_RE = re.compile(r"(\d+)$")
@@ -61,14 +61,6 @@ def k_ticket(tid, prefix=None):
 
 def k_activity(tid, prefix=None):
     return _k("activity", tid, prefix=prefix)
-
-
-def k_plan_groups(prefix=None):
-    return _k("plan_groups", prefix=prefix)
-
-
-def k_plan_group(gid, prefix=None):
-    return _k("plan_group", gid, prefix=prefix)
 
 
 def k_chats(prefix=None):
@@ -166,10 +158,8 @@ def _validate_ticket_fields(fields: dict) -> dict:
     return out
 
 
-def _validate_group_fields(fields: dict, *, with_color: bool) -> dict:
-    allowed = _GROUP_FIELDS if with_color else _PLAN_GROUP_FIELDS
-    label = "group" if with_color else "plan group"
-    _check_fields(fields, allowed, label)
+def _validate_group_fields(fields: dict) -> dict:
+    _check_fields(fields, _GROUP_FIELDS, "group")
     out = {}
     for k, v in fields.items():
         if k == "name":
@@ -177,7 +167,7 @@ def _validate_group_fields(fields: dict, *, with_color: bool) -> dict:
         elif k == "color":
             out[k] = _check_choice(v, COLORS, "color")
         elif k == "description":
-            out[k] = _check_text(v, "description", allow_empty=True)
+            out[k] = _check_text(v, "description", allow_empty=False)
     return out
 
 
@@ -191,8 +181,8 @@ def _validate_chat_fields(fields: dict) -> dict:
             out[k] = _check_text(v, "summary", allow_empty=True)
         elif k == "status":
             out[k] = _check_choice(v, CHAT_STATUSES, "status")
-        elif k == "group":
-            out[k] = _check_id(v, "group", allow_empty=True)
+        elif k in ("group", "room"):
+            out[k] = _check_id(v, k, allow_empty=True)
     return out
 
 
@@ -242,32 +232,31 @@ local function col_tickets(p, status, exclude_id)
 end
 """
 
-# ARGV: p, kind (group|plan_group), seq_name, id_prefix, set_name, key_prefix, payload_json
+# ARGV: p, payload_json
 _LUA_ADD_GROUP = _LUA_PREAMBLE + """
-local p, seq_name, id_prefix, set_name, kp = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]
-local data = cjson.decode(ARGV[6])
-local id = id_prefix .. tostring(redis.call("INCR", p .. ":live:seq:" .. seq_name))
+local p = ARGV[1]
+local data = cjson.decode(ARGV[2])
+local id = "g-" .. tostring(redis.call("INCR", p .. ":live:seq:group"))
 data.id = id
-local key = p .. ":live:" .. kp .. ":" .. id
 local args = {}
 for k, v in pairs(data) do
   args[#args + 1] = k
   args[#args + 1] = v
 end
-redis.call("HSET", key, unpack(args))
-redis.call("SADD", p .. ":live:" .. set_name, id)
+redis.call("HSET", p .. ":live:group:" .. id, unpack(args))
+redis.call("SADD", p .. ":live:groups", id)
 bump(p)
 return id
 """
 
-# ARGV: p, set_name, kp, gid, fields_json
+# ARGV: p, gid, fields_json
 _LUA_UPDATE_GROUP = _LUA_PREAMBLE + """
-local p, set_name, kp, gid = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
-local key = p .. ":live:" .. kp .. ":" .. gid
+local p, gid = ARGV[1], ARGV[2]
+local key = p .. ":live:group:" .. gid
 if redis.call("EXISTS", key) == 0 then
-  return {"not_found", "unknown " .. kp .. ": " .. gid}
+  return {"not_found", "unknown group: " .. gid}
 end
-local fields = cjson.decode(ARGV[5])
+local fields = cjson.decode(ARGV[3])
 local changed = false
 for k, v in pairs(fields) do
   local old = redis.call("HGET", key, k)
@@ -280,43 +269,88 @@ if changed then bump(p) end
 return {"ok", gid}
 """
 
-# ARGV: p, set_name, kp, child_set, child_kp, gid, has_move_to (0/1), move_to, now, cap
+# ARGV: p, gid, has_move_to (0/1), move_to, now, cap
 _LUA_DELETE_GROUP = _LUA_PREAMBLE + """
-local p, set_name, kp, child_set, child_kp, gid = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6]
-local has_move, move_to, now, cap = ARGV[7] == "1", ARGV[8], ARGV[9], tonumber(ARGV[10])
-local key = p .. ":live:" .. kp .. ":" .. gid
+local p, gid, has_move, move_to = ARGV[1], ARGV[2], ARGV[3] == "1", ARGV[4]
+local now, cap = ARGV[5], tonumber(ARGV[6])
+local key = p .. ":live:group:" .. gid
 if redis.call("EXISTS", key) == 0 then
-  return {"not_found", "unknown " .. kp .. ": " .. gid}
+  return {"not_found", "unknown group: " .. gid}
 end
 if has_move and move_to ~= "" then
   if move_to == gid then
     return {"bad_input", "cannot move items into the group being deleted"}
   end
-  if redis.call("EXISTS", p .. ":live:" .. kp .. ":" .. move_to) == 0 then
-    return {"not_found", "unknown " .. kp .. ": " .. move_to}
+  if redis.call("EXISTS", p .. ":live:group:" .. move_to) == 0 then
+    return {"not_found", "unknown group: " .. move_to}
   end
 end
-local children = redis.call("SMEMBERS", p .. ":live:" .. child_set)
 local matching = {}
-for _, cid in ipairs(children) do
-  if redis.call("HGET", p .. ":live:" .. child_kp .. ":" .. cid, "group") == gid then
-    matching[#matching + 1] = cid
+for _, kind in ipairs({"ticket", "chat"}) do
+  for _, id in ipairs(redis.call("SMEMBERS", p .. ":live:" .. kind .. "s")) do
+    if redis.call("HGET", p .. ":live:" .. kind .. ":" .. id, "group") == gid then
+      matching[#matching + 1] = {kind = kind, id = id}
+    end
   end
 end
 if #matching > 0 and not has_move then
-  return {"bad_input", kp .. " " .. gid .. " still has " .. tostring(#matching) .. " item(s); pass move_to"}
+  return {"bad_input", "group " .. gid .. " still has " .. tostring(#matching) .. " item(s); pass move_to"}
 end
-for _, cid in ipairs(matching) do
-  local ckey = p .. ":live:" .. child_kp .. ":" .. cid
-  redis.call("HSET", ckey, "group", move_to, "updated_at", now)
-  if child_kp == "ticket" then
-    push_activity(p, cid, {at = now, actor = "system", kind = "changed", field = "group", old = gid, new = move_to, text = ""}, cap)
+for _, item in ipairs(matching) do
+  redis.call("HSET", p .. ":live:" .. item.kind .. ":" .. item.id, "group", move_to, "updated_at", now)
+  if item.kind == "ticket" then
+    push_activity(p, item.id, {at = now, actor = "system", kind = "changed", field = "group", old = gid, new = move_to, text = ""}, cap)
   end
 end
 redis.call("DEL", key)
-redis.call("SREM", p .. ":live:" .. set_name, gid)
+redis.call("SREM", p .. ":live:groups", gid)
 bump(p)
 return {"ok", tostring(#matching)}
+"""
+
+# Planning once had groups of its own. Fold them into the shared ones, joining groups of the same name.
+# ARGV: p
+_LUA_MERGE_PLAN_GROUPS = _LUA_PREAMBLE + """
+local p = ARGV[1]
+local old_ids = redis.call("SMEMBERS", p .. ":live:plan_groups")
+if #old_ids == 0 then return 0 end
+table.sort(old_ids, function(a, b) return num_id(a) < num_id(b) end)
+local by_name = {}
+for _, gid in ipairs(redis.call("SMEMBERS", p .. ":live:groups")) do
+  by_name[string.lower(redis.call("HGET", p .. ":live:group:" .. gid, "name") or "")] = gid
+end
+local new_ids = {}
+for _, old_id in ipairs(old_ids) do
+  local old_key = p .. ":live:plan_group:" .. old_id
+  local name = redis.call("HGET", old_key, "name") or old_id
+  local description = redis.call("HGET", old_key, "description") or ""
+  local gid = by_name[string.lower(name)]
+  if gid then
+    local key = p .. ":live:group:" .. gid
+    local current = redis.call("HGET", key, "description") or ""
+    if current == "" then
+      redis.call("HSET", key, "description", description)
+    elseif description ~= "" and description ~= current then
+      redis.call("HSET", key, "description", current .. "\\n" .. description)
+    end
+  else
+    gid = "g-" .. tostring(redis.call("INCR", p .. ":live:seq:group"))
+    redis.call("HSET", p .. ":live:group:" .. gid, "id", gid, "name", name, "color", "slate",
+      "description", description, "created_at", redis.call("HGET", old_key, "created_at") or "")
+    redis.call("SADD", p .. ":live:groups", gid)
+    by_name[string.lower(name)] = gid
+  end
+  new_ids[old_id] = gid
+  redis.call("DEL", old_key)
+end
+for _, cid in ipairs(redis.call("SMEMBERS", p .. ":live:chats")) do
+  local key = p .. ":live:chat:" .. cid
+  local gid = new_ids[redis.call("HGET", key, "group") or ""]
+  if gid then redis.call("HSET", key, "group", gid) end
+end
+redis.call("DEL", p .. ":live:plan_groups", p .. ":live:seq:plan_group")
+bump(p)
+return #old_ids
 """
 
 # ARGV: p, payload_json, has_rank (0/1), rank_step, now, actor, cap
@@ -543,8 +577,8 @@ return {"ok", tid}
 _LUA_ADD_CHAT = _LUA_PREAMBLE + """
 local p = ARGV[1]
 local data = cjson.decode(ARGV[2])
-if data.group ~= "" and redis.call("EXISTS", p .. ":live:plan_group:" .. data.group) == 0 then
-  return {"not_found", "unknown plan group: " .. data.group}
+if data.group ~= "" and redis.call("EXISTS", p .. ":live:group:" .. data.group) == 0 then
+  return {"not_found", "unknown group: " .. data.group}
 end
 local cid = "PLAN-" .. tostring(redis.call("INCR", p .. ":live:seq:chat"))
 data.id = cid
@@ -569,8 +603,8 @@ end
 local fields = cjson.decode(ARGV[3])
 local now = ARGV[4]
 if fields.group ~= nil and fields.group ~= "" then
-  if redis.call("EXISTS", p .. ":live:plan_group:" .. fields.group) == 0 then
-    return {"not_found", "unknown plan group: " .. fields.group}
+  if redis.call("EXISTS", p .. ":live:group:" .. fields.group) == 0 then
+    return {"not_found", "unknown group: " .. fields.group}
   end
 end
 local changed = false
@@ -664,24 +698,15 @@ def _ticket_from_hash(data: dict) -> dict:
     }
 
 
-def _group_from_hash(data: dict, count: int) -> dict:
+def _group_from_hash(data: dict, ticket_count: int, chat_count: int) -> dict:
     return {
         "id": data.get("id", ""),
         "name": data.get("name", ""),
         "color": data.get("color", "slate"),
         "description": data.get("description", ""),
         "created_at": data.get("created_at", ""),
-        "ticket_count": count,
-    }
-
-
-def _plan_group_from_hash(data: dict, count: int) -> dict:
-    return {
-        "id": data.get("id", ""),
-        "name": data.get("name", ""),
-        "description": data.get("description", ""),
-        "created_at": data.get("created_at", ""),
-        "chat_count": count,
+        "ticket_count": ticket_count,
+        "chat_count": chat_count,
     }
 
 
@@ -689,6 +714,7 @@ def _chat_from_hash(data: dict, msg_count: int, ticket_ids: list[str]) -> dict:
     return {
         "id": data.get("id", ""),
         "group": data.get("group", ""),
+        "room": data.get("room", ""),
         "title": data.get("title", ""),
         "summary": data.get("summary", ""),
         "status": data.get("status", "open"),
@@ -744,25 +770,31 @@ def _load_all_chats_meta(r, prefix: str) -> list[dict]:
     return out
 
 
+def merge_plan_groups(r) -> int:
+    """Move groups made when Planning kept its own into the shared ones; does nothing once that is done."""
+    return int(r.eval(_LUA_MERGE_PLAN_GROUPS, 0, store.key_prefix()))
+
+
 def list_groups(r) -> list[dict]:
     p = store.key_prefix()
     gids = sorted(r.smembers(k_groups(p)), key=lambda x: (_num_id(x), x))
     if not gids:
         return []
-    counts: dict[str, int] = {}
-    for t in _load_all_tickets(r, p):
-        if t["group"]:
-            counts[t["group"]] = counts.get(t["group"], 0) + 1
+    in_tickets = Counter(t["group"] for t in _load_all_tickets(r, p))
+    pipe = r.pipeline()
+    for cid in r.smembers(k_chats(p)):
+        pipe.hget(k_chat(cid, p), "group")
+    in_chats = Counter(pipe.execute())
     pipe = r.pipeline()
     for gid in gids:
         pipe.hgetall(k_group(gid, p))
-    return [_group_from_hash(h, counts.get(h.get("id", ""), 0)) for h in pipe.execute() if h]
+    return [_group_from_hash(h, in_tickets[gid], in_chats[gid]) for gid, h in zip(gids, pipe.execute()) if h]
 
 
-def add_group(r, name, *, color="slate", description="", actor="") -> dict:
+def add_group(r, name, *, description, color="slate", actor="") -> dict:
     clean_name = _check_short(name, "name")
     clean_color = _check_choice(color, COLORS, "color")
-    clean_desc = _check_text(description, "description", allow_empty=True)
+    clean_desc = _check_text(description, "description", allow_empty=False)
     _check_id(actor, "actor", allow_empty=True)
     p = store.key_prefix()
     now = store.now_iso()
@@ -772,18 +804,16 @@ def add_group(r, name, *, color="slate", description="", actor="") -> dict:
         "description": clean_desc,
         "created_at": now,
     }
-    gid = r.eval(
-        _LUA_ADD_GROUP, 0, p, "group", "g-", "groups", "group", json.dumps(payload),
-    )
+    gid = r.eval(_LUA_ADD_GROUP, 0, p, json.dumps(payload))
     payload["id"] = gid
-    return _group_from_hash(payload, 0)
+    return _group_from_hash(payload, 0, 0)
 
 
 def update_group(r, gid, **f) -> dict:
     clean_gid = _check_id(gid, "group id")
-    fields = _validate_group_fields(f, with_color=True)
+    fields = _validate_group_fields(f)
     p = store.key_prefix()
-    res = r.eval(_LUA_UPDATE_GROUP, 0, p, "groups", "group", clean_gid, json.dumps(fields))
+    res = r.eval(_LUA_UPDATE_GROUP, 0, p, clean_gid, json.dumps(fields))
     _raise_lua_err(res)
     for g in list_groups(r):
         if g["id"] == clean_gid:
@@ -801,7 +831,6 @@ def delete_group(r, gid, *, move_to=None) -> dict:
     p = store.key_prefix()
     res = r.eval(
         _LUA_DELETE_GROUP, 0, p,
-        "groups", "group", "tickets", "ticket",
         clean_gid, has_move, clean_move, store.now_iso(), ACTIVITY_CAP,
     )
     _raise_lua_err(res)
@@ -955,75 +984,17 @@ def delete_ticket(r, tid, *, actor) -> dict:
     return {"id": clean_tid, "deleted": True}
 
 
-def list_plan_groups(r) -> list[dict]:
-    p = store.key_prefix()
-    gids = sorted(r.smembers(k_plan_groups(p)), key=lambda x: (_num_id(x), x))
-    if not gids:
-        return []
-    counts: dict[str, int] = {}
-    for c in _load_all_chats_meta(r, p):
-        if c["group"]:
-            counts[c["group"]] = counts.get(c["group"], 0) + 1
-    pipe = r.pipeline()
-    for gid in gids:
-        pipe.hgetall(k_plan_group(gid, p))
-    return [_plan_group_from_hash(h, counts.get(h.get("id", ""), 0)) for h in pipe.execute() if h]
-
-
-def add_plan_group(r, name, *, description="", actor="") -> dict:
-    clean_name = _check_short(name, "name")
-    clean_desc = _check_text(description, "description", allow_empty=True)
-    _check_id(actor, "actor", allow_empty=True)
-    p = store.key_prefix()
-    now = store.now_iso()
-    payload = {
-        "name": clean_name,
-        "description": clean_desc,
-        "created_at": now,
-    }
-    gid = r.eval(
-        _LUA_ADD_GROUP, 0, p, "plan_group", "pg-", "plan_groups", "plan_group", json.dumps(payload),
-    )
-    payload["id"] = gid
-    return _plan_group_from_hash(payload, 0)
-
-
-def update_plan_group(r, gid, **f) -> dict:
-    clean_gid = _check_id(gid, "plan group id")
-    fields = _validate_group_fields(f, with_color=False)
-    p = store.key_prefix()
-    res = r.eval(_LUA_UPDATE_GROUP, 0, p, "plan_groups", "plan_group", clean_gid, json.dumps(fields))
-    _raise_lua_err(res)
-    for g in list_plan_groups(r):
-        if g["id"] == clean_gid:
-            return g
-    raise KeyError(f"unknown plan group: {clean_gid}")
-
-
-def delete_plan_group(r, gid, *, move_to=None) -> dict:
-    clean_gid = _check_id(gid, "plan group id")
-    has_move = 0
-    clean_move = ""
-    if move_to is not None:
-        has_move = 1
-        clean_move = _check_id(move_to, "move_to", allow_empty=True)
-    p = store.key_prefix()
-    res = r.eval(
-        _LUA_DELETE_GROUP, 0, p,
-        "plan_groups", "plan_group", "chats", "chat",
-        clean_gid, has_move, clean_move, store.now_iso(), ACTIVITY_CAP,
-    )
-    _raise_lua_err(res)
-    return {"id": clean_gid, "moved": int(res[1])}
-
-
-def list_chats(r, *, group=None) -> list[dict]:
+def list_chats(r, *, group=None, room=None) -> list[dict]:
     if group is not None:
         group = _check_id(group, "group", allow_empty=True)
+    if room is not None:
+        room = _check_id(room, "room", allow_empty=True)
     p = store.key_prefix()
     chats = _load_all_chats_meta(r, p)
     if group is not None:
         chats = [c for c in chats if c["group"] == group]
+    if room is not None:
+        chats = [c for c in chats if c["room"] == room]
     return chats
 
 
@@ -1043,14 +1014,16 @@ def get_chat(r, cid) -> dict:
     return chat
 
 
-def add_chat(r, title, *, actor, group="", summary="") -> dict:
+def add_chat(r, title, *, actor, group="", room="", summary="") -> dict:
     clean_title = _check_short(title, "title")
     clean_actor = _check_id(actor, "actor")
     clean_group = _check_id(group, "group", allow_empty=True)
+    clean_room = _check_id(room, "room", allow_empty=True)
     clean_summary = _check_text(summary, "summary", allow_empty=True)
     now = store.now_iso()
     payload = {
         "group": clean_group,
+        "room": clean_room,
         "title": clean_title,
         "summary": clean_summary,
         "status": "open",

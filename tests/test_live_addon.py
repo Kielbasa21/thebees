@@ -160,18 +160,21 @@ class TestTicketAndPlanCLI(unittest.TestCase):
 
     def test_ticket_and_plan_cli_full_flow_and_sanitization(self):
         # Ticket group + ticket CRUD
-        rc, out, _ = self._run(["ticket", "group-add", "Core", "--color", "blue", "--json"])
+        rc, out, _ = self._run(["ticket", "group-add", "Core", "--color", "blue", "--description", "Engine", "--json"])
         self.assertEqual(rc, 0)
         g = json.loads(out)
         self.assertEqual(g["id"], "g-1")
 
         # Plan group + chat CRUD
-        rc, out, _ = self._run(["plan", "group-add", "Q1", "--json"])
+        rc, out, _ = self._run(["plan", "group-add", "Q1", "--description", "First quarter", "--json"])
         self.assertEqual(rc, 0)
         pg = json.loads(out)
-        rc, out, _ = self._run(["plan", "add", "Design \x1b[31mlive\x1b[0m", "--as", "alice", "--group", pg["id"], "--json"])
+        rc, out, _ = self._run(["plan", "add", "Design \x1b[31mlive\x1b[0m", "--as", "alice", "--group", pg["id"], "--room", "proj-room", "--json"])
         self.assertEqual(rc, 0)
         chat = json.loads(out)
+        self.assertEqual(chat["room"], "proj-room")
+        rc, out, _ = self._run(["plan", "list", "--room", "other", "--json"])
+        self.assertEqual(json.loads(out), [])
         self.assertEqual(chat["id"], "PLAN-1")
 
         rc, out, _ = self._run(["plan", "say", chat["id"], "-", "--as", "alice", "--json"], stdin_text="Hello\x1b[2Jplan")
@@ -222,11 +225,13 @@ class TestTicketAndPlanCLI(unittest.TestCase):
 
         rc, out, _ = self._run(["ticket", "groups"])
         self.assertEqual(rc, 0)
-        self.assertIn("g-1", out)
+        self.assertIn("Core: Engine", out)
+        self.assertIn("Q1: First quarter", out)
+        self.assertEqual(self._run(["plan", "groups"])[1], out)
 
-        rc, out, _ = self._run(["plan", "groups"])
+        rc, out, _ = self._run(["ticket", "group-set", g["id"], "--description", "Engine only", "--json"])
         self.assertEqual(rc, 0)
-        self.assertIn("pg-1", out)
+        self.assertEqual((json.loads(out)["name"], json.loads(out)["description"]), ("Core", "Engine only"))
 
         rc, out, _ = self._run(["plan", "set", chat["id"], "--as", "alice", "--status", "planned", "--json"])
         self.assertEqual(rc, 0)
@@ -260,9 +265,9 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertEqual(json.loads(out)["unlinked"], 1)
 
     def test_worker_scope_and_refusals(self):
-        rc, out, _ = self._run(["ticket", "group-add", "G", "--json"])
+        rc, out, _ = self._run(["ticket", "group-add", "G", "--description", "d", "--json"])
         gid = json.loads(out)["id"]
-        rc, out, _ = self._run(["plan", "group-add", "PG", "--json"])
+        rc, out, _ = self._run(["plan", "group-add", "PG", "--description", "d", "--json"])
         pgid = json.loads(out)["id"]
         rc, out, _ = self._run(["ticket", "add", "T", "--as", "worker-a", "--json"])
         tid = json.loads(out)["id"]
@@ -297,6 +302,7 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         for argv in (
             ["ticket", "rm", tid, "--as", "worker-a"],
             ["ticket", "group-rm", gid],
+            ["ticket", "group-set", gid, "--name", "Mine"],
             ["plan", "rm", cid],
             ["plan", "group-rm", pgid],
         ):
