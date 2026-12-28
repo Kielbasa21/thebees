@@ -132,7 +132,7 @@ function assistant(name) {
     toggle.textContent = tracker ? enabled ? 'On' : 'Off' : enabled ? 'Stop' : 'Start'
     toggle.setAttribute('aria-label', title(name) + ' ' + toggle.textContent)
     toggle.setAttribute('aria-pressed', String(!!enabled))
-    info.textContent = [a.state || 'Offline', money(a.cost_usd), a.doing].filter(Boolean).join(' · ')
+    info.textContent = [a.present ? a.state : 'Not running', money(a.cost_usd), a.doing].filter(Boolean).join(' · ')
     error.textContent = a.last_error || ''
     if (!tracker) return
     const selected = state.settings.tracked_rooms
