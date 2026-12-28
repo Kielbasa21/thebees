@@ -243,7 +243,16 @@ for room archives (or run `thebees panel clean --room "$R"` after stopping verif
 thebees --room "$R" verify auth-db
 ```
 
-2. **Reap finished workers and immediately remove their worktrees** once their work is safe (branch committed/pushed/merged or dropped as a dead end, nobody is waiting on them, and `git -C <wt> status --porcelain` is empty):
+2. **Post the outcome before you stop a worker.** Check its result, then say `accepted` and what you checked, or
+   `needs changes` and the list, in which case keep it running. Research and notes have no verdict or merge, so this
+   post is the only record that they are finished, and the live board's tracker needs it to move the ticket to done.
+   Send it as a normal post: the tracker does not see `--kind fyi` or `ack`, nor the reason given to `thebees stop`.
+
+```bash
+thebees --room "$R" send --from coordinator --to auth-db "accepted: <result>, checked <what>"
+```
+
+3. **Reap finished workers and immediately remove their worktrees** once their work is safe (branch committed/pushed/merged or dropped as a dead end, nobody is waiting on them, and `git -C <wt> status --porcelain` is empty):
 
 ```bash
 thebees --room "$R" stop auth-db "verified at <sha>"
@@ -255,12 +264,12 @@ git -C <repo> worktree remove <wt> || (trash <wt> && git -C <repo> worktree prun
 `thebees stop` lets a running turn finish first. Never use `kill`, which cuts the turn off. Reaping is cheap to undo:
 `thebees spawn` with the same `--as` id and harness resumes its session and cursor.
 
-3. **Integrate / deliver:** Merge verified branches into the target branch or open/update PRs according to the user's
+4. **Integrate / deliver:** Merge verified branches into the target branch or open/update PRs according to the user's
    goal (re-verify on the integrated HEAD if merging multiple tracks changes behavior; ask before pushing/merging to a
    shared remote unless the user already asked to ship/push/merge). Immediately remove each merged track's worktree
-   right after merging it (step 2 above).
+   right after merging it (step 3 above).
 
-4. **End the run and clean up** once proof (commit SHAs, test output, verifier verdicts, PR URLs) is on the board:
+5. **End the run and clean up** once proof (commit SHAs, test output, verifier verdicts, PR URLs) is on the board:
 
 ```bash
 thebees done --room "$R" --from coordinator "Auth refactor landed and verified."
