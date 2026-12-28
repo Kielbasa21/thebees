@@ -1,7 +1,7 @@
 import { el, button, input, select, options, form, row, muted, dot, list, changed,
   time, money, statuses, priorities, colors } from './ui.js'
 import { state, act, panel, closePanel, detail, dragging, drag, redraw } from './app.js'
-import { openRoom } from './monitor.js'
+import { collapsible, openRoom } from './monitor.js'
 
 const byId = item => item.id
 const groupOptions = groups => [['', 'Ungrouped'], ...groups.map(g => [g.id, g.name])]
@@ -310,7 +310,9 @@ export function board() {
     return el('label', 'row', check, label)
   }))
   counted.setAttribute('aria-label', 'Statuses to count')
-  const sidebar = el('aside', '', el('h3', '', 'Count tickets in'), counted, row(el('h3', '', 'Groups'),
+  const countedToggle = collapsible('board.counts', counted)
+  countedToggle.textContent = 'Count tickets in'
+  const sidebar = el('aside', '', el('h3', '', countedToggle), counted, row(el('h3', '', 'Groups'),
     button('+', () => editor('group'), 'plain', 'Add group')), groups, tracker)
   const search = input('Search tickets', 'search')
   const owner = select('Assignee', [])

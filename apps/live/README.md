@@ -19,8 +19,8 @@ The board and planning share one set of groups. Each has a short description of 
 tracker and planner read to choose a group for a ticket. Planning shows one room at a time: its groups, chats and
 tickets.
 
-The checkboxes above the board's groups choose which statuses the ticket counts beside the groups include. They do not
-hide any columns.
+The checkboxes in the collapsible section above the board's groups choose which statuses the ticket counts beside the
+groups include. They do not hide any columns.
 
 ## Jobs
 

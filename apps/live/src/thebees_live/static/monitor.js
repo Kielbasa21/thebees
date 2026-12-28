@@ -121,7 +121,7 @@ function remember(name, item, on) {
   } catch { /* The choice still holds until the page reloads. */ }
 }
 // `toggled` holds the sections that differ from their default.
-function collapsible(id, body, open = true) {
+export function collapsible(id, body, open = true) {
   const toggle = button('', () => {
     body.hidden = !body.hidden
     toggle.setAttribute('aria-expanded', String(!body.hidden))
