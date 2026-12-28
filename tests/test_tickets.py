@@ -172,6 +172,19 @@ class _TicketSuite:
         tickets.move_ticket(self.r, d["id"], "todo", actor="u")
         self.assertEqual(tickets.list_tickets(self.r, status="todo")[-1]["id"], d["id"])
 
+        # update_ticket changing status without explicit rank appends to end of new column.
+        first_backlog = tickets.add_ticket(self.r, "Early", actor="u", status="backlog", rank=1.0)
+        upd_moved = tickets.update_ticket(self.r, first_backlog["id"], actor="u", status="todo")
+        todo_col = tickets.list_tickets(self.r, status="todo")
+        self.assertEqual(todo_col[-1]["id"], first_backlog["id"])
+        self.assertGreater(upd_moved["rank"], todo_col[-2]["rank"])
+
+        # update_ticket changing status with explicit rank honors that rank.
+        explicit_rank = tickets.add_ticket(self.r, "Pinned", actor="u", status="backlog")
+        upd_pinned = tickets.update_ticket(self.r, explicit_rank["id"], actor="u", status="todo", rank=0.5)
+        self.assertEqual(upd_pinned["rank"], 0.5)
+        self.assertEqual(tickets.list_tickets(self.r, status="todo")[0]["id"], explicit_rank["id"])
+
         # Invalid move inputs rejected.
         with self.assertRaises(ValueError):
             tickets.move_ticket(self.r, d["id"], "todo", actor="u", before=d["id"])

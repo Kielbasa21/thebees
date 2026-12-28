@@ -356,7 +356,7 @@ bump(p)
 return {"ok", tid}
 """
 
-# ARGV: p, tid, fields_json, now, actor, cap
+# ARGV: p, tid, fields_json, now, actor, cap, rank_step
 _LUA_UPDATE_TICKET = _LUA_PREAMBLE + """
 local p, tid = ARGV[1], ARGV[2]
 local key = p .. ":live:ticket:" .. tid
@@ -364,7 +364,7 @@ if redis.call("EXISTS", key) == 0 then
   return {"not_found", "unknown ticket: " .. tid}
 end
 local fields = cjson.decode(ARGV[3])
-local now, actor, cap = ARGV[4], ARGV[5], tonumber(ARGV[6])
+local now, actor, cap, step = ARGV[4], ARGV[5], tonumber(ARGV[6]), tonumber(ARGV[7])
 if fields.group ~= nil and fields.group ~= "" then
   if redis.call("EXISTS", p .. ":live:group:" .. fields.group) == 0 then
     return {"not_found", "unknown group: " .. fields.group}
@@ -375,6 +375,8 @@ if fields.chat ~= nil and fields.chat ~= "" then
     return {"not_found", "unknown chat: " .. fields.chat}
   end
 end
+local old_status = redis.call("HGET", key, "status") or ""
+local append_status = (fields.status ~= nil and fields.status ~= old_status and fields.rank == nil)
 local changed = false
 local keys = {}
 for k in pairs(fields) do keys[#keys + 1] = k end
@@ -395,6 +397,11 @@ for _, k in ipairs(keys) do
     push_activity(p, tid, {at = now, actor = actor, kind = "changed", field = k, old = old, new = new_str, text = ""}, cap)
     changed = true
   end
+end
+if append_status then
+  local col = col_tickets(p, fields.status, tid)
+  local new_rank = (#col == 0) and step or (col[#col].rank + step)
+  redis.call("HSET", key, "rank", fmt_rank(new_rank))
 end
 if changed then
   redis.call("HSET", key, "updated_at", now)
@@ -883,7 +890,7 @@ def update_ticket(r, tid, *, actor, **fields) -> dict:
     p = store.key_prefix()
     res = r.eval(
         _LUA_UPDATE_TICKET, 0, p, clean_tid,
-        json.dumps(clean_fields), now, clean_actor, ACTIVITY_CAP,
+        json.dumps(clean_fields), now, clean_actor, ACTIVITY_CAP, RANK_STEP,
     )
     _raise_lua_err(res)
     h = r.hgetall(k_ticket(clean_tid, p))

@@ -1629,7 +1629,8 @@ def cmd_ticket(r, args):
         print(f"thebees ticket {action}: {exc}", file=sys.stderr)
         return 2
     except KeyError as exc:
-        print(f"thebees ticket {action}: {exc}", file=sys.stderr)
+        msg = exc.args[0] if exc.args else exc
+        print(f"thebees ticket {action}: {msg}", file=sys.stderr)
         return 1
     return 2
 
@@ -1710,7 +1711,8 @@ def cmd_plan(r, args):
         print(f"thebees plan {action}: {exc}", file=sys.stderr)
         return 2
     except KeyError as exc:
-        print(f"thebees plan {action}: {exc}", file=sys.stderr)
+        msg = exc.args[0] if exc.args else exc
+        print(f"thebees plan {action}: {msg}", file=sys.stderr)
         return 1
     return 2
 
