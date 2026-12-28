@@ -816,9 +816,12 @@ function updateHud(snap) {
   if (!el.headroomOverlay.classList.contains("hidden")) renderHeadroomOverlay();
 }
 
+let minimapCtx = null;
+
 function drawMinimap() {
   if (!minimapOpen) return;
-  const ctx = el.minimapCanvas.getContext("2d");
+  if (!minimapCtx) minimapCtx = el.minimapCanvas.getContext("2d");
+  const ctx = minimapCtx;
   const W = el.minimapCanvas.width;
   const H = el.minimapCanvas.height;
   ctx.fillStyle = "#0b1322";
@@ -1162,6 +1165,27 @@ window.addEventListener("keyup", (e) => {
   }
 });
 
+// Coalesce burst SSE snapshots to at most once per animation frame
+let _pendingSnap = null;
+let _snapRafScheduled = false;
+function scheduleHudUpdate(snap) {
+  _pendingSnap = snap;
+  if (_snapRafScheduled) return;
+  _snapRafScheduled = true;
+  requestAnimationFrame(() => {
+    _snapRafScheduled = false;
+    const next = _pendingSnap;
+    _pendingSnap = null;
+    if (next) {
+      try {
+        updateHud(next);
+      } catch {
+        // ignore malformed snapshot
+      }
+    }
+  });
+}
+
 // Connect SSE stream + initial snapshot fallback
 async function bootstrap() {
   try {
@@ -1174,7 +1198,7 @@ async function bootstrap() {
   const es = new EventSource("/api/events");
   es.addEventListener("snapshot", (ev) => {
     try {
-      updateHud(JSON.parse(ev.data));
+      scheduleHudUpdate(JSON.parse(ev.data));
     } catch {
       // ignore malformed frame
     }

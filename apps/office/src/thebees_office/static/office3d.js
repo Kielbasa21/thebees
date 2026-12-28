@@ -1,31 +1,188 @@
-// Walkable Three.js Severance-style 3D Office floor, cubicles, collision, first-person hands & particles.
+// Walkable Three.js office floor with instanced architecture/chairs, PMREM studio IBL, and pooled particles.
 
 import * as THREE from "./vendor/three.module.min.js";
-import { OfficeWorkerRig } from "./characters.js";
+import { OfficeWorkerRig, getSharedCharacterAssets } from "./characters.js";
 import {
   BayShowcaseDisplay,
   HeadroomTvDisplay,
   KanbanWhiteboardDisplay,
   WorkerMonitorDisplay,
-  createCarpetTexture,
+  clearDisplayQueue,
   createOpenSeatTexture,
   createSignTexture,
-  createWallPanelTexture,
+  flushDisplayQueue,
 } from "./monitors.js";
+import {
+  InstancedBatchBuilder,
+  SignAtlas,
+  createOfficeEnvironment,
+  createPBRMaterials,
+  mergeColoredGeometries,
+  mulberry32,
+} from "./pbr.js";
 
 const CEILING_Y = 3.45;
 const EYE_Y = 1.62;
 const HALL_HALF_W = 2.6;
-const BAY_DEPTH = 10.0; // X extent from hallway wall to back showcase wall
-const BAY_SPAN = 9.4;   // Z extent of each bay
+const BAY_DEPTH = 10.0;
+const BAY_SPAN = 9.4;
 const BAY_GAP = 0.6;
 const DOOR_HALF_W = 1.55;
 const PLAYER_RADIUS = 0.38;
 
 const STICKY_COLORS = ["#fef08a", "#fca5a5", "#93c5fd", "#86efac", "#fdba74"];
+const MAX_STICKY_PARTICLES = 28;
+const ANIM_SHADOW_INTERVAL = 0.16;
+const DUST_MOTE_COUNT = 160;
+const DUST_SPAN = 16;
+const DUST_HALF_SPAN = 8;
+const DUST_Y_MIN = 0.15;
+const DUST_Y_SPAN = 3.2;
 
-function stdMat(color, roughness = 0.72, metalness = 0.08, extra = {}) {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
+function nearestTroffer(troffers, pos) {
+  let best = null;
+  let bestD2 = Infinity;
+  for (let i = 0; i < troffers.length; i++) {
+    const t = troffers[i];
+    const dx = t.x - pos.x;
+    const dz = t.z - pos.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = t;
+    }
+  }
+  return best;
+}
+
+// Reusable scratch math objects (zero GC allocations per frame!)
+const _scratchForward = new THREE.Vector3();
+const _scratchDelta = new THREE.Vector3();
+const _scratchMove = new THREE.Vector3();
+const _scratchEuler = new THREE.Euler(0, 0, 0, "YXZ");
+const _scratchMat = new THREE.Matrix4();
+const _scratchPos = new THREE.Vector3();
+const _scratchQuat = new THREE.Quaternion();
+const _scratchScale = new THREE.Vector3(1, 1, 1);
+const _scratchZero = new THREE.Vector3(0, 0, 0);
+const _scratchCol = new THREE.Color();
+const _scratchRight = new THREE.Vector3();
+const _upAxis = new THREE.Vector3(0, 1, 0);
+
+function ballastSag(elapsed, phase) {
+  // Deterministic fluorescent ballast hum with an occasional smooth voltage sag (never rapid strobe).
+  const t = elapsed + phase;
+  let level = 0.965 + 0.035 * Math.sin(t * 1.9) + 0.012 * Math.sin(t * 6.7 + 1.3);
+  const period = 5.8;
+  const u = t % period;
+  if (u < 0.95) {
+    const envelope = Math.sin((u / 0.95) * Math.PI);
+    const dip = 0.44 + 0.10 * Math.sin(t * 0.27 + 0.8);
+    level *= 1 - envelope * envelope * dip;
+  }
+  return Math.max(0.42, Math.min(1.0, level));
+}
+
+function buildSharedPrimitives() {
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const unitPlane = new THREE.PlaneGeometry(1, 1);
+  const cyl10 = new THREE.CylinderGeometry(0.5, 0.5, 1, 10);
+  const potGeo = new THREE.CylinderGeometry(0.062, 0.045, 0.105, 12);
+  const mugGeo = new THREE.CylinderGeometry(0.036, 0.032, 0.082, 12);
+  const beaconGeo = new THREE.CylinderGeometry(0.065, 0.075, 0.11, 12);
+  const pillarGeo = new THREE.CylinderGeometry(0.06, 0.18, 1.7, 10, 1, true);
+  const diamondGeo = new THREE.OctahedronGeometry(0.16, 0);
+
+  // Sculpted 6-frond potted desk plant
+  const leaf = new THREE.SphereGeometry(0.055, 7, 6);
+  const entries = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.45, a, 0, "YXZ"));
+    m.compose(
+      new THREE.Vector3(Math.sin(a) * 0.042, 0.048 + (i % 2) * 0.024, Math.cos(a) * 0.042),
+      q,
+      new THREE.Vector3(0.55, 0.25, 1.45),
+    );
+    entries.push({ geometry: leaf, matrix: m, color: i % 2 === 0 ? "#2e8b57" : "#226b44" });
+  }
+  const centerLeaf = new THREE.Matrix4().compose(
+    new THREE.Vector3(0, 0.09, 0),
+    new THREE.Quaternion(),
+    new THREE.Vector3(0.7, 1.1, 0.7),
+  );
+  entries.push({ geometry: leaf, matrix: centerLeaf, color: "#3aa368" });
+  const plantFoliage = mergeColoredGeometries(entries);
+  leaf.dispose();
+
+  // Architectural floor fiddle-leaf fig tree in sleek charcoal planter (1 instanced draw call for all bays!)
+  const planterPot = new THREE.CylinderGeometry(0.24, 0.19, 0.42, 14);
+  const soil = new THREE.CylinderGeometry(0.22, 0.22, 0.02, 12);
+  const trunk = new THREE.CylinderGeometry(0.026, 0.038, 0.92, 8);
+  const figLeaf = new THREE.SphereGeometry(0.16, 8, 6);
+  const treeEntries = [
+    { geometry: planterPot, matrix: new THREE.Matrix4().makeTranslation(0, 0.21, 0), color: "#1d2534" },
+    { geometry: soil, matrix: new THREE.Matrix4().makeTranslation(0, 0.415, 0), color: "#3b2c20" },
+    { geometry: trunk, matrix: new THREE.Matrix4().makeTranslation(0, 0.85, 0), color: "#5c4028" },
+  ];
+  for (let tier = 0; tier < 3; tier++) {
+    const n = tier === 2 ? 4 : 6;
+    const ty = 1.05 + tier * 0.24;
+    const rad = 0.26 - tier * 0.06;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + tier * 0.55;
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(Math.sin(a) * rad, ty, Math.cos(a) * rad),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0.35, a, 0, "YXZ")),
+        new THREE.Vector3(0.75, 0.22, 1.35),
+      );
+      treeEntries.push({ geometry: figLeaf, matrix: m, color: (i + tier) % 2 === 0 ? "#246b45" : "#2f8556" });
+    }
+  }
+  const floorTreeGeo = mergeColoredGeometries(treeEntries);
+  [planterPot, soil, trunk, figLeaf].forEach((g) => g.dispose());
+
+  // Architect desk lamp
+  const lBase = new THREE.CylinderGeometry(0.068, 0.072, 0.016, 12);
+  const lStem = new THREE.CylinderGeometry(0.008, 0.009, 0.34, 8);
+  const lArm = new THREE.CylinderGeometry(0.007, 0.007, 0.18, 8);
+  const lShade = new THREE.ConeGeometry(0.065, 0.095, 12, 1, false);
+  const deskLampGeo = mergeColoredGeometries([
+    { geometry: lBase, matrix: new THREE.Matrix4().makeTranslation(0, 0.008, 0), color: "#192130" },
+    { geometry: lStem, matrix: new THREE.Matrix4().compose(new THREE.Vector3(0, 0.17, 0.015), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, 0, 0)), new THREE.Vector3(1, 1, 1)), color: "#d4a853" },
+    { geometry: lArm, matrix: new THREE.Matrix4().compose(new THREE.Vector3(0, 0.355, -0.055), new THREE.Quaternion().setFromEuler(new THREE.Euler(1.15, 0, 0)), new THREE.Vector3(1, 1, 1)), color: "#d4a853" },
+    { geometry: lShade, matrix: new THREE.Matrix4().compose(new THREE.Vector3(0, 0.34, -0.125), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.32, 0, 0)), new THREE.Vector3(1, 1, 1)), color: "#1c2536" },
+  ]);
+  [lBase, lStem, lArm, lShade].forEach((g) => g.dispose());
+
+  const geos = { unitBox, unitPlane, cyl10, potGeo, mugGeo, beaconGeo, pillarGeo, diamondGeo, plantFoliage, floorTreeGeo, deskLampGeo };
+  for (const g of Object.values(geos)) g.userData.shared = true;
+  return geos;
+}
+
+function makeScreenMaterial(map) {
+  // Anti-glare OLED display glass: dark glass body prevents ambient gray washout,
+  // emissiveMap drives pure screen contrast, and matte roughness prevents PointLight hotspots.
+  return new THREE.MeshStandardMaterial({
+    color: "#060910",
+    map,
+    emissiveMap: map,
+    emissive: new THREE.Color("#ffffff"),
+    emissiveIntensity: 1.06,
+    roughness: 0.36,
+    metalness: 0.02,
+    envMapIntensity: 0.32,
+  });
+}
+
+function makeWhiteboardMaterial(map) {
+  return new THREE.MeshStandardMaterial({
+    map,
+    roughness: 0.24,
+    metalness: 0.04,
+    envMapIntensity: 1.15,
+  });
 }
 
 export class OfficeScene {
@@ -35,88 +192,214 @@ export class OfficeScene {
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color("#dce5f2");
-    this.scene.fog = new THREE.Fog("#dce5f2", 24, 62);
+    this.scene.background = new THREE.Color("#141c24");
+    this.scene.fog = new THREE.Fog("#141c24", 11, 44);
 
-    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 90);
+    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 100);
     this.camera.rotation.order = "YXZ";
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 0.96;
 
-    // Shared materials & procedural textures
-    this.carpetTex = createCarpetTexture();
-    this.wallTex = createWallPanelTexture();
-    this.mats = {
-      carpet: new THREE.MeshStandardMaterial({ map: this.carpetTex, roughness: 0.94, metalness: 0.02 }),
-      wall: new THREE.MeshStandardMaterial({ map: this.wallTex, roughness: 0.85, metalness: 0.04 }),
-      ceiling: stdMat("#eef3fa", 0.88, 0.02, { emissive: "#d9e3f2", emissiveIntensity: 0.42 }),
-      lightTile: new THREE.MeshStandardMaterial({
-        color: "#ffffff",
-        emissive: "#f4f9ff",
-        emissiveIntensity: 1.15,
-        roughness: 0.25,
-      }),
-      ultraLightTile: new THREE.MeshStandardMaterial({
-        color: "#fff1e6",
-        emissive: "#fb923c",
-        emissiveIntensity: 1.25,
-        roughness: 0.25,
-      }),
-      mullion: stdMat("#263143", 0.4, 0.55),
-      glass: new THREE.MeshPhysicalMaterial({
-        color: "#bfe0ff",
-        transparent: true,
-        opacity: 0.22,
-        roughness: 0.08,
-        metalness: 0.1,
-        transmission: 0.2,
-      }),
-      divider: stdMat("#435063", 0.88, 0.04),
-      dividerTrim: stdMat("#8292a8", 0.35, 0.65),
-      deskTop: stdMat("#cfa574", 0.62, 0.05),
-      deskMat: stdMat("#1f2937", 0.88, 0.02),
-      blackMetal: stdMat("#151b24", 0.45, 0.35),
-      cabinet: stdMat("#f1f5f9", 0.55, 0.08),
-      counter: stdMat("#e2e8f0", 0.35, 0.15),
-    };
+    // Studio Severance HDRI environment map (gives glass, mullions, chrome & monitors physical reflections!)
+    this.envRT = createOfficeEnvironment(this.renderer);
+    this.scene.environment = this.envRT.texture;
 
-    // Lighting
-    this.scene.add(new THREE.HemisphereLight("#f4f8ff", "#6e86d6", 0.92));
-    const dir = new THREE.DirectionalLight("#ffffff", 0.55);
-    dir.position.set(8, 16, 10);
-    dir.castShadow = true;
-    dir.shadow.mapSize.set(1024, 1024);
-    this.scene.add(dir);
+    // Shared procedural PBR materials & primitive geometries
+    const pbr = createPBRMaterials(this.renderer);
+    this.mats = pbr.mats;
+    this._maxAniso = pbr.maxAniso;
+    this._pbrTextures = new Set(pbr.textures);
+    this._carpetMaps = pbr.carpetMaps;
+    this._ceilMaps = pbr.ceilMaps;
+    this.geos = buildSharedPrimitives();
+    this.charAssets = getSharedCharacterAssets();
+    this.foliageMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.55,
+      metalness: 0.02,
+      envMapIntensity: 0.75,
+    });
+    this.lampMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.28,
+      metalness: 0.72,
+      envMapIntensity: 1.45,
+    });
+    this.sharedMats = new Set([
+      ...Object.values(this.mats),
+      this.foliageMat,
+      this.lampMat,
+      this.charAssets.chairMat,
+      this.charAssets.bankerMat,
+      this.charAssets.bodyMat,
+      this.charAssets.eyeMat,
+      this.charAssets.emissiveMat,
+      this.charAssets.mouthMat,
+      this.charAssets.phoneMat,
+    ]);
+
+    this.hemiLight = new THREE.HemisphereLight("#8fb2be", "#0a121a", 0.15);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight("#c5dceb", 0.72);
+    this.sunLight.position.set(11, 13, 9);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.left = -15;
+    this.sunLight.shadow.camera.right = 15;
+    this.sunLight.shadow.camera.top = 15;
+    this.sunLight.shadow.camera.bottom = -15;
+    this.sunLight.shadow.camera.near = 1;
+    this.sunLight.shadow.camera.far = 42;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.radius = 3.0;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+    this._lastShadowSnapX = 9999;
+    this._lastShadowSnapZ = 9999;
+
+    this.hallSpot = new THREE.SpotLight("#d8f0ec", 28, 18, 1.04, 0.72, 1.72);
+    this.hallSpot.position.set(0, CEILING_Y - 0.14, 0);
+    this.baySpot = new THREE.SpotLight("#d8f0ec", 28, 19, 1.08, 0.72, 1.68);
+    this.baySpot.position.set(-5, CEILING_Y - 0.14, -5);
+    for (const [spot, far] of [[this.hallSpot, 16], [this.baySpot, 17]]) {
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(1024, 1024);
+      spot.shadow.camera.near = 0.25;
+      spot.shadow.camera.far = far;
+      spot.shadow.bias = -0.0004;
+      spot.shadow.normalBias = 0.02;
+      spot.shadow.radius = 3.2;
+      this.scene.add(spot);
+      this.scene.add(spot.target);
+    }
+
+    this.bayAccentLight = new THREE.PointLight("#dcebff", 2.2, 15, 1.75);
+    this.bayAccentLight.position.set(0, 2.7, 0);
+    this.scene.add(this.bayAccentLight);
+
+    this.flashlightOn = false;
+    this.flashlight = new THREE.SpotLight("#e8f4ff", 0, 18, 0.44, 0.58, 1.55);
+    this.flashlight.castShadow = false;
+    this.flashlight.position.set(0, EYE_Y, 0);
+    this.scene.add(this.flashlight);
+    this.scene.add(this.flashlight.target);
+
+    this._hallTroffers = [];
+    this._bayTroffers = [];
+    this._activeHallTroffer = null;
+    this._activeBayTroffer = null;
+    this._shadowAnimTimer = 0;
 
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
+
+    // Pooled instanced sticky-note burst particles (1 draw call, zero allocation on slap!)
+    this.particlePool = new THREE.InstancedMesh(this.geos.unitPlane, this.mats.stickyNote, MAX_STICKY_PARTICLES);
+    this.particlePool.frustumCulled = false;
+    this.particlePool.matrixAutoUpdate = false;
+    this.particlePool.updateMatrix();
+    this.particleState = [];
+    for (let i = 0; i < MAX_STICKY_PARTICLES; i++) {
+      this.particlePool.setMatrixAt(i, _scratchMat.compose(_scratchPos.set(0, -10, 0), _scratchQuat.identity(), _scratchZero));
+      this.particlePool.setColorAt(i, _scratchCol.set(STICKY_COLORS[i % STICKY_COLORS.length]));
+      this.particleState.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        rotVel: new THREE.Vector3(),
+        life: 0,
+      });
+    }
+    this.particlePool.instanceMatrix.needsUpdate = true;
+    this.particlePool.instanceColor.needsUpdate = true;
+    this.particlePool.visible = false;
+    this.scene.add(this.particlePool);
+    this._activeParticleCount = 0;
+
+    // Pooled drifting dust motes wrapped seamlessly around the player (1 draw call, zero per-frame GC).
+    this._dustMesh = new THREE.InstancedMesh(this.geos.unitPlane, this.mats.dustMote, DUST_MOTE_COUNT);
+    this._dustMesh.frustumCulled = false;
+    this._dustMesh.matrixAutoUpdate = false;
+    this._dustMesh.updateMatrix();
+    this._dustMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this._dustBase = new Float32Array(DUST_MOTE_COUNT * 3);
+    this._dustPhase = new Float32Array(DUST_MOTE_COUNT * 2);
+    const dustRand = mulberry32(0x1f123bb5);
+    for (let i = 0; i < DUST_MOTE_COUNT; i++) {
+      this._dustBase[i * 3] = dustRand() * DUST_SPAN;
+      this._dustBase[i * 3 + 1] = DUST_Y_MIN + dustRand() * DUST_Y_SPAN;
+      this._dustBase[i * 3 + 2] = dustRand() * DUST_SPAN;
+      this._dustPhase[i * 2] = dustRand() * Math.PI * 2;
+      this._dustPhase[i * 2 + 1] = dustRand();
+      _scratchMat.compose(_scratchPos.set(0, -20, 0), _scratchQuat.identity(), _scratchZero);
+      this._dustMesh.setMatrixAt(i, _scratchMat);
+    }
+    this._dustMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this._dustMesh);
 
     // First-person hands + optional coffee mug attached to camera
     this._buildFirstPersonRig();
     this.scene.add(this.camera);
 
-    // State
-    this.colliders = []; // { minX, maxX, minZ, maxZ }
-    this.desks = new Map(); // `${room}::${agent}` -> desk record
-    this.bays = new Map(); // room -> bay record
-    this.interactables = []; // { type, id, pos, label, sub, data }
-    this.particles = [];
-    this.stickyGeo = new THREE.PlaneGeometry(0.11, 0.11);
-    this.stickyMats = STICKY_COLORS.map((col) => new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }));
+    // World state
+    this.colliders = [];
+    this.desks = new Map();
+    this.bays = new Map();
+    this.interactables = [];
     this.headroomTv = new HeadroomTvDisplay();
     this.layoutSig = "";
     this.floorBounds = { minX: -14, maxX: 14, minZ: -36, maxZ: 12 };
-    this.bayTeleports = []; // [{ label, pos, yaw }]
+    this.bayTeleports = [];
+    this._pcLedMesh = null;
+    this._screenGlowMesh = null;
+    this._chairSwivelMesh = null;
+    this._lowerBodyMesh = null;
+    this._bankerBoxMesh = null;
+    this._cameraLedIndices = [];
+    this._cameraLedOn = null;
+    this._chairSwivelNeedsUpload = false;
+    this._lowerBodyNeedsUpload = false;
+    this._bankerBoxNeedsUpload = false;
+    this._blockedSignTex = createSignTexture("! BLOCKED", {
+      bg: "#dc2626", fg: "#ffffff", width: 256, height: 64,
+    });
+    this._blockedSpriteMat = new THREE.SpriteMaterial({ map: this._blockedSignTex, transparent: true });
+    this.sharedMats.add(this._blockedSpriteMat);
+    this._beaconMat = new THREE.MeshStandardMaterial({
+      color: "#ef4444",
+      emissive: "#ef4444",
+      emissiveIntensity: 2.0,
+      roughness: 0.25,
+    });
+    this.sharedMats.add(this._beaconMat);
+
+    this._flickerTileMat = this.mats.flickerLightTile;
+    this._flickerTileBase = this._flickerTileMat.emissiveIntensity;
+    this._attentionBeamMat = new THREE.MeshStandardMaterial({
+      color: "#ef4444",
+      emissive: "#ef4444",
+      emissiveIntensity: 1.5,
+      transparent: true,
+      opacity: 0.30,
+      depthWrite: false,
+    });
+    this.sharedMats.add(this._attentionBeamMat);
 
     // Player controller state
     this.playerPos = new THREE.Vector3(0, EYE_Y, 2.8);
-    this.yaw = 0; // looking along -Z down the central hallway
+    this.yaw = 0;
     this.pitch = -0.04;
     this.vel = new THREE.Vector3();
     this.keys = new Set();
@@ -125,24 +408,26 @@ export class OfficeScene {
     this.inspecting = false;
     this.holdingCoffee = false;
 
-    // Throw-hands animation state
     this.swingTimer = 0;
     this.swingSide = 1;
     this.cameraPunch = 0;
-    this._glide = null; // { startPos, endPos, startYaw, endYaw, startPitch, endPitch, t, dur }
-
+    this._glide = null;
     this.activeTarget = null;
     this._clock = new THREE.Clock();
     this._running = true;
+
+    // Reusable minimap payload cache
+    this._minimapWorkers = [];
+    this._minimapBays = [];
 
     this._bindEvents();
   }
 
   _buildFirstPersonRig() {
     this.fpRig = new THREE.Group();
-    const skin = stdMat("#e2b38f", 0.65, 0.02);
-    const sleeve = stdMat("#1f2a3c", 0.8, 0.05);
-    const cuff = stdMat("#f1f5f9", 0.75, 0.02);
+    const skin = new THREE.MeshStandardMaterial({ color: "#e2b38f", roughness: 0.62, metalness: 0.02 });
+    const sleeve = new THREE.MeshStandardMaterial({ color: "#1d2738", roughness: 0.78, metalness: 0.05 });
+    const cuff = new THREE.MeshStandardMaterial({ color: "#f1f5f9", roughness: 0.68, metalness: 0.02 });
 
     const makeHand = (side) => {
       const g = new THREE.Group();
@@ -154,7 +439,7 @@ export class OfficeScene {
       c.rotation.x = Math.PI / 2;
       c.position.set(0, 0, 0.04);
       g.add(c);
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.045, 0.11), skin);
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.042, 0.108), skin);
       palm.position.set(0, 0, -0.04);
       g.add(palm);
       g.position.set(side * 0.34, -0.38, -0.42);
@@ -165,12 +450,14 @@ export class OfficeScene {
     this.fpRight = makeHand(1);
     this.fpRig.add(this.fpLeft, this.fpRight);
 
-    // Held coffee mug (toggled at Kitchenette!)
     this.coffeeMug = new THREE.Group();
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.038, 0.105, 14), stdMat("#f8fafc", 0.3, 0.08));
-    const coffee = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.01, 12), stdMat("#3b1f12", 0.2, 0.1));
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.038, 0.105, 14), this.mats.ceramic);
+    const coffee = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.04, 0.04, 0.01, 12),
+      new THREE.MeshStandardMaterial({ color: "#3b1f12", roughness: 0.16, metalness: 0.08 }),
+    );
     coffee.position.y = 0.045;
-    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.008, 6, 12), stdMat("#f8fafc", 0.3, 0.08));
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.008, 6, 12), this.mats.ceramic);
     handle.position.set(0.045, 0, 0);
     this.coffeeMug.add(cup, coffee, handle);
     this.coffeeMug.position.set(-0.26, -0.22, -0.44);
@@ -184,6 +471,7 @@ export class OfficeScene {
     window.addEventListener("resize", () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
@@ -199,7 +487,6 @@ export class OfficeScene {
       this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * sens, -1.2, 1.2);
     });
 
-    // Drag-to-look fallback when Pointer Lock isn't active (great for trackpads/Playwright)
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
@@ -228,7 +515,8 @@ export class OfficeScene {
 
     window.addEventListener("keydown", (e) => {
       if (this.inspecting) return;
-      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT")) return;
       this.keys.add(e.code);
       if (e.code === "KeyF") {
         this.audio.unlock();
@@ -238,6 +526,9 @@ export class OfficeScene {
         this.teleportToBay(idx);
       } else if (e.code === "Digit0") {
         this.teleportToKitchenette();
+      } else if (e.code === "KeyL" && !e.repeat) {
+        this.audio.unlock();
+        this.toggleFlashlight();
       }
     });
 
@@ -255,18 +546,21 @@ export class OfficeScene {
   setInspecting(flag) {
     this.inspecting = flag;
     this.keys.clear();
-    if (flag) {
-      this.exitPointerLock();
-    }
+    if (flag) this.exitPointerLock();
   }
 
   toggleCoffee() {
     this.holdingCoffee = !this.holdingCoffee;
     this.coffeeMug.visible = this.holdingCoffee;
-    if (this.holdingCoffee) {
-      this.audio.playCoffee();
-    }
+    if (this.holdingCoffee) this.audio.playCoffee();
     return this.holdingCoffee;
+  }
+
+  toggleFlashlight() {
+    this.flashlightOn = !this.flashlightOn;
+    this.flashlight.intensity = this.flashlightOn ? 18 : 0;
+    this.audio.playFlashlightClick();
+    return this.flashlightOn;
   }
 
   teleportToBay(index) {
@@ -276,6 +570,7 @@ export class OfficeScene {
     this.playerPos.copy(tp.pos);
     this.yaw = tp.yaw;
     this.pitch = -0.04;
+    this._syncSunShadow(true);
     return true;
   }
 
@@ -289,6 +584,7 @@ export class OfficeScene {
     this.playerPos.set(0, EYE_Y, 4.4);
     this.yaw = Math.PI;
     this.pitch = -0.04;
+    this._syncSunShadow(true);
   }
 
   glideToWorker(roomName, agentName) {
@@ -303,8 +599,7 @@ export class OfficeScene {
     const dirZ = bay ? (Math.sign(bay.centerZ - desk.worldPos.z) || 1) : 1;
     const endPos = new THREE.Vector3(desk.worldPos.x + 0.22, EYE_Y, desk.worldPos.z + dirZ * 1.48);
     const endYaw = Math.atan2(-(desk.worldPos.x - endPos.x), -(desk.worldPos.z - endPos.z));
-    // Shortest angular delta for smooth glide
-    let dyaw = ((endYaw - this.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    const dyaw = ((endYaw - this.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     this._glide = {
       startPos: this.playerPos.clone(),
       endPos,
@@ -318,49 +613,105 @@ export class OfficeScene {
     return true;
   }
 
-  _addBox(w, h, d, x, y, z, material, { collide = false, shadow = false, parent = this.worldGroup } = {}) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  _addCollider(x, z, w, d) {
+    this.colliders.push({
+      minX: x - w / 2,
+      maxX: x + w / 2,
+      minZ: z - d / 2,
+      maxZ: z + d / 2,
+    });
+  }
+
+  _addStaticBox(batch, key, w, h, d, x, y, z, material, { collide = false, rotY = 0, color = null } = {}) {
+    batch.addBox(key, this.geos.unitBox, material, w, h, d, x, y, z, rotY, {
+      color,
+      castShadow: true,
+      receiveShadow: true,
+    });
+    if (collide) this._addCollider(x, z, w, d);
+  }
+
+  _addCreviceAO(batch, x, z, length, width, rotY) {
+    // Strip lies flat on floor at y=0.007; local -Z edge touches wall (dark), +Z fades into carpet
+    batch.addTRS("creviceAO", this.geos.unitPlane, this.mats.creviceAO, x, 0.007, z, -Math.PI / 2, rotY, 0, length, width, 1);
+  }
+
+  _addLocalBox(batch, key, cx, cz, rotY, lx, ly, lz, w, h, d, material, opts = { castShadow: true, receiveShadow: true }) {
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    const wx = cx + lx * cos + lz * sin;
+    const wz = cz - lx * sin + lz * cos;
+    return batch.addBox(key, this.geos.unitBox, material, w, h, d, wx, ly, wz, rotY + (opts.rotY || 0), opts);
+  }
+
+  _addLocalTRS(batch, key, geo, cx, cz, rotY, lx, ly, lz, rx, ry, rz, sx, sy, sz, material, opts = {}) {
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    const wx = cx + lx * cos + lz * sin;
+    const wz = cz - lx * sin + lz * cos;
+    return batch.addTRS(key, geo, material, wx, ly, wz, rx, rotY + ry, rz, sx, sy, sz, opts);
+  }
+
+  _addStaticPlane(w, h, x, y, z, rotY, material) {
+    const mesh = new THREE.Mesh(this.geos.unitPlane, material);
     mesh.position.set(x, y, z);
-    if (shadow) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-    }
-    parent.add(mesh);
-    if (collide) {
-      this.colliders.push({
-        minX: x - w / 2,
-        maxX: x + w / 2,
-        minZ: z - d / 2,
-        maxZ: z + d / 2,
-      });
-    }
+    mesh.rotation.y = rotY;
+    mesh.scale.set(w, h, 1);
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.worldGroup.add(mesh);
     return mesh;
   }
 
+  _addSign(signAtlas, text, opts, worldW, worldH, x, y, z, rotY) {
+    if (signAtlas.addSignQuad(text, opts, worldW, worldH, x, y, z, rotY)) return;
+    // Overflow fallback for extreme (>100 worker) floors
+    const tex = createSignTexture(text, opts);
+    this._addStaticPlane(worldW, worldH, x, y, z, rotY, makeScreenMaterial(tex));
+  }
+
   _clearWorld() {
-    const sharedMats = new Set([...Object.values(this.mats), ...this.stickyMats]);
-    const sharedTex = new Set([this.carpetTex, this.wallTex, this.headroomTv.texture]);
+    // Keep persistent headroomTv queued across floor rebuilds so pending updates are never dropped.
+    clearDisplayQueue(this.headroomTv);
     this.worldGroup.traverse((obj) => {
-      if (obj.geometry && !obj.isSprite && obj.geometry !== this.stickyGeo) {
+      // Release per-instance GPU matrix/color buffers without touching shared geometry or materials.
+      if (obj.isInstancedMesh) {
+        obj.dispose();
+      }
+      if (obj.geometry && !obj.isSprite && !obj.geometry.userData?.shared) {
         obj.geometry.dispose();
       }
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m.map && !sharedTex.has(m.map)) m.map.dispose();
-          if (!sharedMats.has(m)) m.dispose();
+          if (m.map && !this._pbrTextures.has(m.map) && m.map !== this.headroomTv.texture && !m.map.userData?.shared) {
+            m.map.dispose();
+          }
+          if (!this.sharedMats.has(m) && !m.userData?.shared) m.dispose();
         }
       }
     });
     while (this.worldGroup.children.length) {
       this.worldGroup.remove(this.worldGroup.children[0]);
     }
-    this.particles = [];
     this.colliders = [];
     this.desks.clear();
     this.bays.clear();
     this.interactables = [];
     this.bayTeleports = [];
+    this._pcLedMesh = null;
+    this._screenGlowMesh = null;
+    this._chairSwivelMesh = null;
+    this._lowerBodyMesh = null;
+    this._bankerBoxMesh = null;
+    this._cameraLedIndices = [];
+    this._cameraLedOn = null;
+    this._hallTroffers = [];
+    this._bayTroffers = [];
+    this._activeHallTroffer = null;
+    this._activeBayTroffer = null;
+    this._minimapWorkers = [];
+    this._minimapBays = [];
   }
 
   syncSnapshot(snap) {
@@ -375,165 +726,480 @@ export class OfficeScene {
       archived: archived.map((a) => a.archive_id || a.room).sort(),
     });
 
+    let rebuilt = false;
     if (sig !== this.layoutSig) {
       const firstBuild = this.layoutSig === "";
       this.layoutSig = sig;
+      rebuilt = true;
       this._rebuildFloor(rooms, archived);
       if (firstBuild) {
         if (snap.focus_room) {
           const idx = rooms.findIndex((r) => r.room === snap.focus_room);
           if (idx >= 0) this.teleportToBay(idx);
         } else if (rooms.length > 0) {
-          // Spawn right inside the main hallway looking cleanly at Bay 01 & down the corridor!
           this.playerPos.set(0, EYE_Y, 1.8);
           this.yaw = 0.28;
           this.pitch = -0.05;
         }
+        this._syncSunShadow(true);
       }
     }
 
+    let ledDirty = false;
+    let glowDirty = false;
+    let stateChanged = false;
     for (const room of rooms) {
       const bay = this.bays.get(room.room);
       if (bay) {
-        bay.showcase.update(room);
-        bay.kanban?.update(room);
+        bay.showcase.update(room, { immediate: rebuilt });
+        bay.kanban?.update(room, { immediate: rebuilt });
       }
       for (const member of room.members || []) {
         const key = `${room.room}::${member.agent}`;
         const desk = this.desks.get(key);
         if (desk) {
+          if (desk.member?.state !== member.state) stateChanged = true;
           desk.room = room;
           desk.member = member;
-          desk.monitor.update(room, member);
+          desk.monitor.update(room, member, { immediate: rebuilt });
           desk.rig.applyMemberState(member);
-          const ledCol =
+
+          const ledHex =
             member.state === "working" ? "#22c55e"
             : member.state === "blocked" ? "#ef4444"
             : member.state === "waiting" ? "#f59e0b"
             : "#334155";
-          desk.ledMat.color.set(ledCol);
-          desk.ledMat.emissive.set(ledCol);
+          if (desk.lastLedHex !== ledHex && this._pcLedMesh) {
+            desk.lastLedHex = ledHex;
+            this._pcLedMesh.setColorAt(desk.ledIdx, _scratchCol.set(ledHex));
+            ledDirty = true;
+            if (this._screenGlowMesh) {
+              const glowHex =
+                member.state === "working" ? "#38bdf8"
+                : member.state === "blocked" ? "#f87171"
+                : member.state === "waiting" ? "#fbbf24"
+                : "#000000";
+              this._screenGlowMesh.setColorAt(desk.glowIdx, _scratchCol.set(glowHex));
+              glowDirty = true;
+            }
+          }
+
           desk.beacon.visible = member.state === "blocked";
           const att = member.attention;
-          if (desk.attentionBeam) {
-            desk.attentionBeam.visible = Boolean(att);
-          }
+          if (desk.attentionBeam) desk.attentionBeam.visible = Boolean(att);
           const attTag = att ? ` · ! ${att.label}` : "";
           desk.interactable.sub = `${member.lens ? `lens:${member.lens}` : member.role} · ${member.state.toUpperCase()}${attTag}`;
           desk.interactable.data = { room, member };
         }
       }
     }
+    if (ledDirty && this._pcLedMesh?.instanceColor) this._pcLedMesh.instanceColor.needsUpdate = true;
+    if (glowDirty && this._screenGlowMesh?.instanceColor) this._screenGlowMesh.instanceColor.needsUpdate = true;
 
-    this.headroomTv.update(snap.headroom, snap.totals);
+    this.headroomTv.update(snap.headroom, snap.totals, { immediate: rebuilt });
+    if (rebuilt || stateChanged) this.renderer.shadowMap.needsUpdate = true;
   }
 
   _rebuildFloor(rooms, archived) {
     this._clearWorld();
+
+    const batch = new InstancedBatchBuilder();
+    const signAtlas = new SignAtlas(this._maxAniso);
+    const pendingRigs = [];
 
     const rowsCount = Math.max(1, Math.ceil(rooms.length / 2));
     const northZ = -(rowsCount * (BAY_SPAN + BAY_GAP) + 3.2);
     const southZ = 9.4;
     const totalLen = southZ - northZ;
     const centerZ = (northZ + southZ) / 2;
-
-    this.floorBounds = { minX: -(HALL_HALF_W + BAY_DEPTH + 1), maxX: HALL_HALF_W + BAY_DEPTH + 1, minZ: northZ - 1, maxZ: southZ + 1 };
-
-    // Continuous blue Severance carpet across hallway + bays
     const floorW = (HALL_HALF_W + BAY_DEPTH) * 2 + 2;
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(floorW, totalLen + 2), this.mats.carpet);
+
+    this.floorBounds = {
+      minX: -(HALL_HALF_W + BAY_DEPTH + 1),
+      maxX: HALL_HALF_W + BAY_DEPTH + 1,
+      minZ: northZ - 1,
+      maxZ: southZ + 1,
+    };
+
+    // World-scaled PBR carpet & drop-ceiling T-grid tiling (zero UV stretching!)
+    const repX = floorW / 1.6;
+    const repZ = (totalLen + 2) / 1.6;
+    this._carpetMaps.map.repeat.set(repX, repZ);
+    this._carpetMaps.normalMap.repeat.set(repX, repZ);
+    this._carpetMaps.roughnessMap.repeat.set(repX, repZ);
+    this._ceilMaps.map.repeat.set(floorW / 2.4, (totalLen + 2) / 2.4);
+    this._ceilMaps.normalMap.repeat.set(floorW / 2.4, (totalLen + 2) / 2.4);
+
+    // Continuous refined carpet floor
+    const floor = new THREE.Mesh(this.geos.unitPlane, this.mats.carpet);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, 0, centerZ);
+    floor.scale.set(floorW, totalLen + 2, 1);
     floor.receiveShadow = true;
+    floor.matrixAutoUpdate = false;
+    floor.updateMatrix();
     this.worldGroup.add(floor);
 
-    // Continuous ceiling slab
-    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(floorW, totalLen + 2), this.mats.ceiling);
+    // Suspended acoustic drop-ceiling slab
+    const ceiling = new THREE.Mesh(this.geos.unitPlane, this.mats.ceiling);
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(0, CEILING_Y, centerZ);
+    ceiling.scale.set(floorW, totalLen + 2, 1);
+    ceiling.matrixAutoUpdate = false;
+    ceiling.updateMatrix();
     this.worldGroup.add(ceiling);
 
-    // Recessed fluorescent hallway light grid
+    // Recessed architectural hallway light troffers (frame + diffuser + glow halo + subtle volumetric shaft)
     for (let z = southZ - 2; z > northZ + 1.5; z -= 4.2) {
-      const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.3), this.mats.lightTile);
-      panel.rotation.x = Math.PI / 2;
-      panel.position.set(0, CEILING_Y - 0.015, z);
-      this.worldGroup.add(panel);
-
-      const pt = new THREE.PointLight("#eef5ff", 0.52, 11, 1.6);
-      pt.position.set(0, CEILING_Y - 0.35, z);
-      this.worldGroup.add(pt);
+      this._addTroffer(batch, 0, z, 2.55, 1.22, false, "hall");
     }
 
+    this._addIndustrialCeiling(batch, northZ);
+
     // Build South Kitchenette & Headroom Lounge
-    this._buildKitchenette(southZ);
+    this._buildKitchenette(batch, signAtlas, southZ);
 
     // Build North Archive Wing / Severed Elevator
-    this._buildArchiveWing(northZ, archived);
+    this._buildArchiveWing(batch, signAtlas, northZ, archived);
 
     // Build Room Bays (alternating left/right down the corridor)
     const occupiedSlots = new Set();
     rooms.forEach((room, idx) => {
       const row = Math.floor(idx / 2);
-      const side = idx % 2 === 0 ? -1 : 1; // -1 left, +1 right
+      const side = idx % 2 === 0 ? -1 : 1;
       occupiedSlots.add(`${row}:${side}`);
       const bayCenterZ = -(row * (BAY_SPAN + BAY_GAP) + BAY_SPAN / 2 + 1.2);
-      this._buildBay(room, idx, side, bayCenterZ);
+      this._buildBay(batch, signAtlas, pendingRigs, room, idx, side, bayCenterZ);
     });
 
-    // Seal unused hallway sides with clean Severance paneled corridor walls + wayfinding signs
+    // Seal unused hallway sides with clean Severance paneled walls + wayfinding signs
     for (let row = 0; row < rowsCount; row++) {
       const bayCenterZ = -(row * (BAY_SPAN + BAY_GAP) + BAY_SPAN / 2 + 1.2);
       for (const side of [-1, 1]) {
         if (!occupiedSlots.has(`${row}:${side}`)) {
-          this._addBox(0.24, CEILING_Y, BAY_SPAN + BAY_GAP, side * HALL_HALF_W, CEILING_Y / 2, bayCenterZ, this.mats.wall, { collide: true });
-          const signTex = createSignTexture(
+          this._addStaticBox(batch, "wall", 0.24, CEILING_Y, BAY_SPAN + BAY_GAP, side * HALL_HALF_W, CEILING_Y / 2, bayCenterZ, this.mats.wall, { collide: true });
+          this._addSign(
+            signAtlas,
             side === -1 ? "← LOUNGE / HEADROOM" : "THEBEES FLOOR 01",
-            { bg: "#1d293e", fg: "#e2ecff", accent: "#60a5fa", width: 512, height: 96 },
+            { bg: "#162235", fg: "#e2ecff", accent: "#60a5fa", width: 320, height: 64 },
+            2.4, 0.45, side * (HALL_HALF_W - 0.14), 2.15, bayCenterZ, side === -1 ? Math.PI / 2 : -Math.PI / 2,
           );
-          const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.45), new THREE.MeshBasicMaterial({ map: signTex }));
-          sign.position.set(side * (HALL_HALF_W - 0.14), 2.15, bayCenterZ);
-          sign.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-          this.worldGroup.add(sign);
         }
       }
     }
 
-    // Short corridor walls connecting bays to kitchenette/archive ends
+    // Short corridor walls connecting bays to kitchenette/archive ends + floor baseboard crevice AO
     for (const side of [-1, 1]) {
-      this._addBox(0.24, CEILING_Y, 3.0, side * HALL_HALF_W, CEILING_Y / 2, 0.4, this.mats.wall, { collide: true });
-      this._addBox(0.24, CEILING_Y, 3.4, side * HALL_HALF_W, CEILING_Y / 2, northZ + 1.7, this.mats.wall, { collide: true });
+      this._addStaticBox(batch, "wall", 0.24, CEILING_Y, 3.0, side * HALL_HALF_W, CEILING_Y / 2, 0.4, this.mats.wall, { collide: true });
+      this._addStaticBox(batch, "wall", 0.24, CEILING_Y, 3.4, side * HALL_HALF_W, CEILING_Y / 2, northZ + 1.7, this.mats.wall, { collide: true });
+      this._addCreviceAO(batch, side * (HALL_HALF_W - 0.36), 0.4, 3.0, 0.48, side === -1 ? Math.PI / 2 : -Math.PI / 2);
+      this._addCreviceAO(batch, side * (HALL_HALF_W - 0.36), northZ + 1.7, 3.4, 0.48, side === -1 ? Math.PI / 2 : -Math.PI / 2);
+    }
+
+    this._addCorridorFixtures(batch, signAtlas, northZ, southZ, rowsCount);
+
+    // Flush ALL batched static architecture, cubicles, desks, props, chairs, lower bodies, LEDs, and AO decals!
+    const instanced = batch.flush(this.worldGroup);
+    const signMesh = signAtlas.buildMesh();
+    if (signMesh) this.worldGroup.add(signMesh);
+
+    this._pcLedMesh = instanced.get("pcLed") || null;
+    this._screenGlowMesh = instanced.get("screenGlow") || null;
+    this._chairSwivelMesh = instanced.get("chairSwivel") || null;
+    this._lowerBodyMesh = instanced.get("lowerBody") || null;
+    this._bankerBoxMesh = instanced.get("bankerBox") || null;
+
+    const swivelDirty = () => { this._chairSwivelNeedsUpload = true; };
+    const lowerDirty = () => { this._lowerBodyNeedsUpload = true; };
+    const bankerDirty = () => { this._bankerBoxNeedsUpload = true; };
+    for (const entry of pendingRigs) {
+      const hook = {
+        swivelMesh: this._chairSwivelMesh,
+        lowerMesh: this._lowerBodyMesh,
+        bankerMesh: this._bankerBoxMesh,
+        index: entry.chairIdx,
+        worldX: entry.chairWorldX,
+        worldZ: entry.chairWorldZ,
+        boxWorldX: entry.boxWorldX,
+        boxWorldZ: entry.boxWorldZ,
+        rotY: entry.rotY,
+        swivelDirty,
+        lowerDirty,
+        bankerDirty,
+      };
+      const rig = new OfficeWorkerRig(entry.member, hook);
+      rig.root.position.set(-0.08, 0, 0.52);
+      entry.group.add(rig.root);
+      entry.deskRec.rig = rig;
+    }
+
+    // Rebuild cached minimap bay array
+    this._minimapBays = [];
+    for (const b of this.bays.values()) {
+      this._minimapBays.push({
+        room: b.room.room,
+        title: b.room.title || b.room.room,
+        ultra: b.room.ultra,
+        side: b.side,
+        x: b.midX,
+        z: b.centerZ,
+        w: BAY_DEPTH,
+        d: BAY_SPAN,
+      });
+    }
+    this._minimapWorkers = [];
+    for (const d of this.desks.values()) {
+      this._minimapWorkers.push({
+        desk: d,
+        agent: d.member.agent,
+        room: d.room.room,
+        state: d.member.state,
+        x: d.worldPos.x,
+        z: d.worldPos.z,
+      });
     }
   }
 
-  _buildKitchenette(southZ) {
-    // Open south lounge spanning X = -5.6 to +5.6, Z = 2.0 to southZ
-    const loungeHalfW = 5.6;
-    // South back wall
-    this._addBox(loungeHalfW * 2, CEILING_Y, 0.25, 0, CEILING_Y / 2, southZ, this.mats.wall, { collide: true });
-    // Side walls of lounge
-    this._addBox(0.25, CEILING_Y, southZ - 1.9, -loungeHalfW, CEILING_Y / 2, (southZ + 1.9) / 2, this.mats.wall, { collide: true });
-    this._addBox(0.25, CEILING_Y, southZ - 1.9, loungeHalfW, CEILING_Y / 2, (southZ + 1.9) / 2, this.mats.wall, { collide: true });
-    // Wing walls connecting hallway (2.6) to lounge (5.6) at Z = 1.9
-    this._addBox(loungeHalfW - HALL_HALF_W, CEILING_Y, 0.25, -(HALL_HALF_W + (loungeHalfW - HALL_HALF_W) / 2), CEILING_Y / 2, 1.9, this.mats.wall, { collide: true });
-    this._addBox(loungeHalfW - HALL_HALF_W, CEILING_Y, 0.25, HALL_HALF_W + (loungeHalfW - HALL_HALF_W) / 2, CEILING_Y / 2, 1.9, this.mats.wall, { collide: true });
-
-    // Overhead signage
-    const loungeSignTex = createSignTexture("BREAK ROOM · HEADROOM & COFFEE", {
-      bg: "#162436", fg: "#e0f2fe", accent: "#38bdf8", width: 768, height: 112,
-    });
-    const loungeSign = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.5), new THREE.MeshBasicMaterial({ map: loungeSignTex }));
-    loungeSign.position.set(0, CEILING_Y - 0.35, 2.05);
-    this.worldGroup.add(loungeSign);
-
-    const tvScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.18, 2.08),
-      new THREE.MeshBasicMaterial({ map: this.headroomTv.texture }),
+  _addTroffer(batch, x, z, w, d, ultra, zone = "bay") {
+    const list = zone === "hall" ? this._hallTroffers : this._bayTroffers;
+    const idx = list.length;
+    const flicker = zone === "hall" ? idx % 3 === 1 : (zone === "bay" && !ultra && idx % 4 === 3);
+    const phase = idx * 1.37 + (zone === "hall" ? 0 : 2.1);
+    if (zone === "hall") {
+      this._hallTroffers.push({ x, z, flicker, phase });
+    } else {
+      this._bayTroffers.push({ x, z, ultra: Boolean(ultra), warm: zone === "lounge", flicker, phase });
+    }
+    batch.addBox("trofferFrame", this.geos.unitBox, this.mats.trofferFrame, w + 0.14, 0.045, d + 0.14, x, CEILING_Y - 0.012, z, 0);
+    batch.addTRS(
+      flicker ? "flickerLightTile" : ultra ? "ultraLightTile" : "lightTile",
+      this.geos.unitPlane,
+      flicker ? this._flickerTileMat : ultra ? this.mats.ultraLightTile : this.mats.lightTile,
+      x, CEILING_Y - 0.036, z,
+      Math.PI / 2, 0, 0,
+      w, d, 1,
     );
-    tvScreen.position.set(-1.2, 1.85, southZ - 0.28);
-    tvScreen.rotation.y = Math.PI;
-    this.worldGroup.add(tvScreen);
-    this._addBox(4.4, 2.25, 0.14, -1.2, 1.85, southZ - 0.2, this.mats.blackMetal);
+    batch.addTRS(
+      "trofferGlow",
+      this.geos.unitPlane,
+      this.mats.glowHalo,
+      x, CEILING_Y - 0.05, z,
+      Math.PI / 2, 0, 0,
+      w * 2.1, d * 2.1, 1,
+      { color: ultra ? "#fb923c" : zone === "lounge" ? "#ffebd2" : "#dceeff" },
+    );
+    batch.addTRS(
+      "floorLightPool",
+      this.geos.unitPlane,
+      this.mats.floorLightPool,
+      x, 0.009, z,
+      -Math.PI / 2, 0, 0,
+      w * 2.3, d * 2.5, 1,
+      { color: ultra ? "#fdba74" : zone === "lounge" ? "#ffe9c8" : "#cfe4ff" },
+    );
+    // Crossed light-shaft planes under each troffer
+    const shaftColor = ultra ? "#fb923c" : zone === "lounge" ? "#ffe4be" : "#cfe5ff";
+    const shaftH = 2.65;
+    batch.addTRS("lightShaft", this.geos.unitPlane, this.mats.lightShaft, x, CEILING_Y - shaftH / 2 - 0.04, z, 0, 0, 0, w * 1.45, shaftH, 1, { color: shaftColor });
+    batch.addTRS("lightShaft", this.geos.unitPlane, this.mats.lightShaft, x, CEILING_Y - shaftH / 2 - 0.04, z, 0, Math.PI / 2, 0, d * 1.65, shaftH, 1, { color: shaftColor });
+  }
+
+  _addExitBulkhead(batch, signAtlas, x, y, z, rotY) {
+    const nx = Math.sin(rotY);
+    const nz = Math.cos(rotY);
+    batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.92, 0.30, 0.12, x, y, z, rotY, { castShadow: true });
+    batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.08, 0.16, 0.08, x, y + 0.23, z, rotY);
+    batch.addTRS("exitSignRed", this.geos.unitPlane, this.mats.exitSignRed, x + nx * 0.064, y, z + nz * 0.064, 0, rotY, 0, 0.76, 0.21, 1);
+    batch.addTRS("glowHalo", this.geos.unitPlane, this.mats.glowHalo, x + nx * 0.070, y, z + nz * 0.070, 0, rotY, 0, 1.5, 0.52, 1, { color: "#ef4444" });
+    this._addSign(
+      signAtlas,
+      "EXIT",
+      { bg: "#3f0a0a", fg: "#fee2e2", accent: "#ef4444", width: 160, height: 56 },
+      0.60, 0.20, x + nx * 0.078, y, z + nz * 0.078, rotY,
+    );
+  }
+
+  _addIndustrialCeiling(batch, northZ) {
+    const startZ = northZ + 0.35;
+    const endZ = 1.82;
+    const len = Math.max(0.5, endZ - startZ);
+    const midZ = (startZ + endZ) / 2;
+    const ductX = -1.85;
+    const ductY = CEILING_Y - 0.14;
+
+    // Galvanized rectangular HVAC main trunk + seam flanges + hanger straps + bottom return grilles
+    batch.addTRS("ductSteel", this.geos.unitBox, this.mats.ductSteel, ductX, ductY, midZ, 0, 0, 0, 0.50, 0.24, len, { castShadow: true, receiveShadow: true });
+    for (let z = startZ + 0.9; z < endZ - 0.4; z += 2.7) {
+      batch.addTRS("ductSteel", this.geos.unitBox, this.mats.ductSteel, ductX, ductY, z, 0, 0, 0, 0.56, 0.28, 0.06, { castShadow: true, receiveShadow: true });
+      for (const dx of [-0.24, 0.24]) {
+        batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.035, 0.16, 0.035, ductX + dx, CEILING_Y - 0.07, z, 0, { castShadow: true });
+      }
+    }
+    for (let z = startZ + 1.8; z < endZ - 0.6; z += 5.4) {
+      batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.34, 0.022, 0.26, ductX, ductY - 0.13, z, 0, { castShadow: true });
+      for (let k = -2; k <= 2; k++) {
+        batch.addBox("brushedSteel", this.geos.unitBox, this.mats.brushedSteel, 0.30, 0.012, 0.022, ductX, ductY - 0.145, z + k * 0.045, 0, { castShadow: false });
+      }
+    }
+
+    // Twin parallel electrical conduit pipes + junction clamps
+    const conduitY = CEILING_Y - 0.14;
+    for (const cx of [1.74, 1.90]) {
+      batch.addTRS("conduitPipe", this.geos.cyl10, this.mats.ductSteel, cx, conduitY, midZ, Math.PI / 2, 0, 0, 0.064, len, 0.064, { castShadow: true });
+    }
+    for (let z = startZ + 1.2; z < endZ - 0.4; z += 3.1) {
+      batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.28, 0.075, 0.06, 1.82, conduitY, z, 0, { castShadow: true });
+    }
+
+    // Recessed ceiling return-air vent grilles between hallway troffers
+    for (const t of this._hallTroffers) {
+      const vz = t.z - 2.1;
+      if (vz < northZ + 1.1 || vz > 1.4) continue;
+      batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.88, 0.03, 0.48, 0, CEILING_Y - 0.02, vz, 0, { castShadow: false });
+      for (let k = -2; k <= 2; k++) {
+        batch.addBox("brushedSteel", this.geos.unitBox, this.mats.brushedSteel, 0.78, 0.018, 0.035, 0, CEILING_Y - 0.037, vz + k * 0.08, 0, { castShadow: false });
+      }
+    }
+  }
+
+  _addCorridorFixtures(batch, signAtlas, northZ, southZ, rowsCount) {
+    const northFace = northZ + 0.125;
+
+    // EXIT bulkheads above Archive Elevator and Break Room archway
+    this._addExitBulkhead(batch, signAtlas, 0, 3.16, northZ + 0.18, 0);
+    this._addExitBulkhead(batch, signAtlas, 0, 3.14, 1.86, Math.PI);
+
+    // Ceiling security cameras with blinking recording LEDs (mounted at x=±1.38, clear of HVAC duct and conduits)
+    const cameras = [{ x: -1.38, z: northZ + 1.25, dir: 1 }];
+    for (let row = 1; row < rowsCount; row++) {
+      cameras.push({
+        x: row % 2 === 0 ? 1.38 : -1.38,
+        z: -(row * (BAY_SPAN + BAY_GAP) + 0.9),
+        dir: row % 2 === 0 ? -1 : 1,
+      });
+    }
+    cameras.push({ x: 1.38, z: 1.55, dir: -1 });
+    for (const cam of cameras) {
+      const cy = CEILING_Y - 0.36;
+      batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.045, 0.34, 0.045, cam.x, CEILING_Y - 0.17, cam.z, 0, { castShadow: true });
+      batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.16, 0.13, 0.30, cam.x, cy, cam.z, 0, { castShadow: true });
+      batch.addTRS("cameraLens", this.geos.cyl10, this.mats.glass, cam.x, cy - 0.005, cam.z + cam.dir * 0.15, Math.PI / 2, 0, 0, 0.11, 0.06, 0.11, { castShadow: false });
+      const ledRef = batch.addBox("pcLed", this.geos.unitBox, this.mats.pcLed, 0.028, 0.028, 0.022, cam.x + 0.055, cy + 0.035, cam.z + cam.dir * 0.145, 0, { color: "#ef4444" });
+      this._cameraLedIndices.push(ledRef.index);
+    }
+
+    // Access-control badge readers beside bay doorways
+    for (const bay of this.bays.values()) {
+      const side = bay.side;
+      const padX = side * (HALL_HALF_W - 0.085);
+      const padZ = bay.centerZ - DOOR_HALF_W;
+      this._addStaticBox(batch, "blackMetal", 0.065, 0.17, 0.11, padX, 1.34, padZ, this.mats.blackMetal);
+      this._addStaticBox(batch, "brushedSteel", 0.02, 0.10, 0.075, padX - side * 0.038, 1.35, padZ, this.mats.brushedSteel);
+      batch.addBox("pcLed", this.geos.unitBox, this.mats.pcLed, 0.022, 0.022, 0.022, padX - side * 0.050, 1.395, padZ, 0, { color: bay.room.ultra ? "#ef4444" : "#34d399" });
+    }
+
+    // Fire-alarm pull station + extinguisher cabinets on corridor/end walls (painted crimson enamel, non-emissive)
+    batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.20, 0.30, 0.05, 2.05, 1.45, northFace + 0.03, 0, { castShadow: true });
+    batch.addBox("fireCabinet", this.geos.unitBox, this.mats.cabinet, 0.13, 0.20, 0.045, 2.05, 1.45, northFace + 0.06, 0, { color: "#991b1b", castShadow: true, receiveShadow: true });
+    batch.addBox("brushedSteel", this.geos.unitBox, this.mats.brushedSteel, 0.07, 0.035, 0.05, 2.05, 1.42, northFace + 0.09, 0, { castShadow: true });
+    batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.38, 0.66, 0.14, -2.05, 1.25, northFace + 0.075, 0, { castShadow: true });
+    batch.addBox("fireCabinet", this.geos.unitBox, this.mats.cabinet, 0.30, 0.56, 0.025, -2.05, 1.25, northFace + 0.155, 0, { color: "#8f1d1d", receiveShadow: true });
+    batch.addBox("brushedSteel", this.geos.unitBox, this.mats.brushedSteel, 0.045, 0.22, 0.035, -1.90, 1.22, northFace + 0.175, 0, { castShadow: false });
+    batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.38, 0.66, 0.14, -4.5, 1.25, southZ - 0.20, 0, { castShadow: true });
+    batch.addBox("fireCabinet", this.geos.unitBox, this.mats.cabinet, 0.30, 0.56, 0.025, -4.5, 1.25, southZ - 0.27, 0, { color: "#8f1d1d", receiveShadow: true });
+    batch.addBox("brushedSteel", this.geos.unitBox, this.mats.brushedSteel, 0.045, 0.22, 0.035, -4.35, 1.22, southZ - 0.285, 0, { castShadow: false });
+    batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.20, 0.30, 0.05, 4.9, 1.45, 2.06, 0, { castShadow: true });
+    batch.addBox("fireCabinet", this.geos.unitBox, this.mats.cabinet, 0.13, 0.20, 0.045, 4.9, 1.45, 2.09, 0, { color: "#991b1b", castShadow: true, receiveShadow: true });
+
+    // Grounded floor grime / scuff decals at high-traffic choke points
+    const addGrime = (x, z, sx, sy, rot) => {
+      batch.addTRS("scuffDecal", this.geos.unitPlane, this.mats.scuffDecal, x, 0.0085, z, -Math.PI / 2, rot, 0, sx, sy, 1);
+    };
+    addGrime(0, northZ + 1.05, 1.8, 1.25, 0.15);
+    addGrime(-1.7, northZ + 1.6, 0.9, 0.7, -0.4);
+    addGrime(1.7, northZ + 1.5, 0.85, 0.75, 0.55);
+    addGrime(3.6, southZ - 1.45, 2.6, 1.25, 0.08);
+    addGrime(3.2, southZ - 1.75, 1.0, 0.8, 0.5);
+    addGrime(-1.7, 1.55, 1.0, 0.75, -0.25);
+    addGrime(1.75, 1.45, 0.95, 0.7, 0.35);
+    let gi = 0;
+    for (let z = southZ - 4.2; z > northZ + 2.2; z -= 4.2) {
+      const gx = gi % 2 === 0 ? -(HALL_HALF_W - 0.5) : HALL_HALF_W - 0.5;
+      addGrime(gx, z, 0.95 + (gi % 3) * 0.18, 0.72 + ((gi + 1) % 2) * 0.16, (gi % 2 === 0 ? 1 : -1) * 0.32);
+      gi++;
+    }
+    for (const bay of this.bays.values()) {
+      const dx = bay.side * (HALL_HALF_W - 0.24);
+      addGrime(dx, bay.centerZ + 0.45, 1.15, 0.8, bay.side * 0.18);
+      addGrime(dx, bay.centerZ - 0.5, 1.05, 0.78, -bay.side * 0.24);
+    }
+
+    // Corridor clutter: supply crates + banker-box stacks tucked against walls/alcoves
+    const addCrate = (x, z, w, h, d, rotY, stack) => {
+      for (let i = 0; i < stack; i++) {
+        const y = h / 2 + i * h;
+        const jx = i === 0 ? 0 : 0.04 * (i % 2 === 0 ? 1 : -1);
+        const jz = i === 0 ? 0 : 0.03 * i;
+        const ry = rotY + i * 0.11;
+        batch.addBox("ductSteel", this.geos.unitBox, this.mats.ductSteel, w, h, d, x + jx, y, z + jz, ry, { castShadow: true, receiveShadow: true });
+        batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, w + 0.024, 0.05, d + 0.024, x + jx, y, z + jz, ry, { castShadow: true });
+      }
+    };
+    const addBankerStack = (x, z, count, rotY) => {
+      for (let i = 0; i < count; i++) {
+        const y = 0.135 + i * 0.275;
+        const ox = i % 2 === 0 ? -0.015 : 0.02;
+        const oz = i % 3 === 0 ? 0.02 : -0.015;
+        batch.addBox("cabinet", this.geos.unitBox, this.mats.cabinet, 0.46, 0.27, 0.36, x + ox, y, z + oz, rotY + i * 0.07, { castShadow: true, receiveShadow: true });
+        batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, 0.22, 0.012, 0.20, x + ox, y + 0.141, z + oz, rotY + i * 0.07, { castShadow: false });
+      }
+    };
+    addCrate(-2.16, northZ + 0.62, 0.56, 0.44, 0.52, 0.18, 2);
+    addCrate(-2.18, northZ + 1.38, 0.48, 0.38, 0.44, -0.22, 1);
+    addBankerStack(2.16, northZ + 0.62, 3, -0.15);
+    addBankerStack(-4.85, southZ - 0.58, 2, 0.12);
+    let ci = 0;
+    for (const bay of this.bays.values()) {
+      if (ci % 2 === 0) {
+        const cz = bay.centerZ + (bay.side === -1 ? 2.85 : -2.85);
+        addCrate(bay.side * (HALL_HALF_W - 0.44), cz, 0.5, 0.38, 0.46, bay.side * 0.16, ci % 4 === 0 ? 2 : 1);
+      }
+      ci++;
+    }
+
+    // Dark floor cable-protector ramps near Archive / Break Room walls
+    const addCableRamp = (x, z, length) => {
+      batch.addBox("blackMetal", this.geos.unitBox, this.mats.blackMetal, length, 0.035, 0.24, x, 0.0175, z, 0, { castShadow: true, receiveShadow: true });
+      for (const off of [-0.32, 0, 0.32]) {
+        batch.addBox("brushedSteel", this.geos.unitBox, this.mats.brushedSteel, 0.028, 0.014, 0.22, x + off, 0.040, z, 0, { castShadow: false });
+      }
+    };
+    addCableRamp(0, northZ + 2.25, 2.6);
+    addCableRamp(4.0, 2.22, 2.4);
+  }
+
+  _buildKitchenette(batch, signAtlas, southZ) {
+    const loungeHalfW = 5.6;
+    this._addStaticBox(batch, "wall", loungeHalfW * 2, CEILING_Y, 0.25, 0, CEILING_Y / 2, southZ, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "wall", 0.25, CEILING_Y, southZ - 1.9, -loungeHalfW, CEILING_Y / 2, (southZ + 1.9) / 2, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "wall", 0.25, CEILING_Y, southZ - 1.9, loungeHalfW, CEILING_Y / 2, (southZ + 1.9) / 2, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "wall", loungeHalfW - HALL_HALF_W, CEILING_Y, 0.25, -(HALL_HALF_W + (loungeHalfW - HALL_HALF_W) / 2), CEILING_Y / 2, 1.9, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "wall", loungeHalfW - HALL_HALF_W, CEILING_Y, 0.25, HALL_HALF_W + (loungeHalfW - HALL_HALF_W) / 2, CEILING_Y / 2, 1.9, this.mats.wall, { collide: true });
+
+    this._addSign(signAtlas, "BREAK ROOM · HEADROOM & COFFEE", {
+      bg: "#122132", fg: "#e0f2fe", accent: "#38bdf8", width: 460, height: 72,
+    }, 3.4, 0.5, 0, CEILING_Y - 0.35, 2.05, 0);
+
+    // Mid-century fiddle-leaf fig planters flanking the Break Room lounge entrance
+    for (const px of [-4.8, 4.8]) {
+      batch.addTRS("floorTree", this.geos.floorTreeGeo, this.foliageMat, px, 0, 2.55, 0, px > 0 ? 1.2 : 0.3, 0, 1, 1, 1, { castShadow: true });
+      batch.addTRS("contactShadow", this.geos.unitPlane, this.mats.contactShadow, px, 0.008, 2.55, -Math.PI / 2, 0, 0, 0.9, 0.9, 1);
+    }
+
+    this.headroomTv.worldPos = new THREE.Vector3(-1.2, 1.85, southZ - 0.28);
+    this._addStaticPlane(4.18, 2.08, -1.2, 1.85, southZ - 0.28, Math.PI, makeScreenMaterial(this.headroomTv.texture));
+    this._addStaticBox(batch, "blackMetal", 4.4, 2.25, 0.14, -1.2, 1.85, southZ - 0.2, this.mats.blackMetal);
+    batch.addTRS("contactShadow", this.geos.unitPlane, this.mats.contactShadow, -1.2, 1.80, southZ - 0.135, 0, Math.PI, 0, 5.1, 2.75, 1);
 
     this.interactables.push({
       type: "headroom",
@@ -544,27 +1210,35 @@ export class OfficeScene {
       data: {},
     });
 
-    // White Severance Kitchenette counter on right side (X = +2.4..+5.3, Z = southZ - 0.9)
-    this._addBox(3.0, 0.92, 0.85, 3.6, 0.46, southZ - 0.65, this.mats.cabinet, { collide: true });
-    this._addBox(3.08, 0.06, 0.9, 3.6, 0.95, southZ - 0.65, this.mats.counter);
-    // Upper white wall cabinets
-    this._addBox(2.9, 0.8, 0.42, 3.6, 2.45, southZ - 0.35, this.mats.cabinet);
+    this._addStaticBox(batch, "cabinet", 3.0, 0.92, 0.85, 3.6, 0.46, southZ - 0.65, this.mats.cabinet, { collide: true });
+    this._addStaticBox(batch, "counter", 3.08, 0.06, 0.92, 3.6, 0.95, southZ - 0.65, this.mats.counter);
+    this._addStaticBox(batch, "cabinet", 2.9, 0.8, 0.42, 3.6, 2.45, southZ - 0.35, this.mats.cabinet);
+    // Under-cabinet backsplash AO shadow strip + warm under-cabinet counter wash
+    batch.addTRS("creviceAO", this.geos.unitPlane, this.mats.creviceAO, 3.6, 1.82, southZ - 0.135, 0, Math.PI, 0, 3.05, 0.46, 1);
+    batch.addTRS("lampPool", this.geos.unitPlane, this.mats.lampPool, 3.6, 0.985, southZ - 0.60, -Math.PI / 2, 0, 0, 2.8, 0.85, 1, { color: "#ffe7c2" });
+    for (const hx of [2.6, 3.3, 4.0, 4.7]) {
+      this._addStaticBox(batch, "brushedSteel", 0.22, 0.02, 0.03, hx, 0.78, southZ - 1.09, this.mats.brushedSteel);
+      this._addStaticBox(batch, "brushedSteel", 0.02, 0.18, 0.03, hx, 2.18, southZ - 0.58, this.mats.brushedSteel);
+    }
+    batch.addTRS("contactShadow", this.geos.unitPlane, this.mats.contactShadow, 3.6, 0.008, southZ - 0.85, -Math.PI / 2, 0, 0, 3.8, 1.6, 1);
 
-    // Espresso / Coffee machine (interactive!)
-    this._addBox(0.38, 0.44, 0.34, 3.2, 1.20, southZ - 0.62, this.mats.blackMetal);
-    const coffeeGlow = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.05, 0.02),
-      new THREE.MeshStandardMaterial({ color: "#34d399", emissive: "#34d399", emissiveIntensity: 1.4 }),
-    );
-    coffeeGlow.position.set(3.2, 1.32, southZ - 0.80);
-    this.worldGroup.add(coffeeGlow);
+    // Espresso machine + chrome drip tray + glowing ready LED
+    this._addStaticBox(batch, "blackMetal", 0.38, 0.44, 0.34, 3.2, 1.20, southZ - 0.62, this.mats.blackMetal);
+    this._addStaticBox(batch, "brushedSteel", 0.34, 0.03, 0.16, 3.2, 0.995, southZ - 0.74, this.mats.brushedSteel);
+    batch.addBox("pcLed", this.geos.unitBox, this.mats.pcLed, 0.18, 0.045, 0.02, 3.2, 1.32, southZ - 0.80, 0, { color: "#34d399" });
 
-    this._addBox(0.56, 0.34, 0.36, 4.35, 1.15, southZ - 0.62, stdMat("#e2e8f0", 0.35, 0.25));
-    this._addBox(0.32, 0.22, 0.02, 4.28, 1.15, southZ - 0.81, this.mats.blackMetal);
+    // Brushed-steel microwave + stacked orange ceramic mugs
+    this._addStaticBox(batch, "brushedSteel", 0.56, 0.34, 0.36, 4.35, 1.15, southZ - 0.62, this.mats.brushedSteel);
+    this._addStaticBox(batch, "blackMetal", 0.32, 0.22, 0.02, 4.28, 1.15, southZ - 0.81, this.mats.blackMetal);
     for (let i = 0; i < 4; i++) {
-      const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.038, 0.095, 10), stdMat("#f97316", 0.45, 0.05));
-      mug.position.set(2.55 + (i % 2) * 0.12, 1.03 + Math.floor(i / 2) * 0.10, southZ - 0.66);
-      this.worldGroup.add(mug);
+      batch.addTRS(
+        "ceramicMug",
+        this.geos.mugGeo,
+        this.mats.ceramic,
+        2.55 + (i % 2) * 0.12, 1.03 + Math.floor(i / 2) * 0.09, southZ - 0.66,
+        0, 0, 0, 1.15, 1.15, 1.15,
+        { color: "#f97316" },
+      );
     }
 
     this.interactables.push({
@@ -576,53 +1250,45 @@ export class OfficeScene {
       data: {},
     });
 
-    // Fluorescent lounge lights
+    this._addCreviceAO(batch, 0, southZ - 0.36, loungeHalfW * 2, 0.50, Math.PI);
+    this._addCreviceAO(batch, -loungeHalfW + 0.36, (southZ + 1.9) / 2, southZ - 1.9, 0.50, Math.PI / 2);
+    this._addCreviceAO(batch, loungeHalfW - 0.36, (southZ + 1.9) / 2, southZ - 1.9, 0.50, -Math.PI / 2);
+
     for (const lx of [-2.4, 2.4]) {
-      const tile = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.3), this.mats.lightTile);
-      tile.rotation.x = Math.PI / 2;
-      tile.position.set(lx, CEILING_Y - 0.015, southZ - 2.6);
-      this.worldGroup.add(tile);
+      this._addTroffer(batch, lx, southZ - 2.6, 2.15, 1.22, false, "lounge");
     }
   }
 
-  _buildArchiveWing(northZ, archived) {
-    // North endcap wall with Severed Floor brushed-steel elevator doors
-    this._addBox(HALL_HALF_W * 2 + 0.4, CEILING_Y, 0.25, 0, CEILING_Y / 2, northZ, this.mats.wall, { collide: true });
+  _buildArchiveWing(batch, signAtlas, northZ, archived) {
+    this._addStaticBox(batch, "wall", HALL_HALF_W * 2 + 0.4, CEILING_Y, 0.25, 0, CEILING_Y / 2, northZ, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "mullion", 2.26, 2.58, 0.12, 0, 1.29, northZ + 0.14, this.mats.mullion);
+    this._addStaticBox(batch, "brushedSteel", 0.96, 2.42, 0.08, -0.50, 1.22, northZ + 0.19, this.mats.brushedSteel);
+    this._addStaticBox(batch, "brushedSteel", 0.96, 2.42, 0.08, 0.50, 1.22, northZ + 0.19, this.mats.brushedSteel);
+    // Elevator call panel + glowing floor indicator arrow
+    this._addStaticBox(batch, "mullion", 0.14, 0.26, 0.04, 1.32, 1.22, northZ + 0.14, this.mats.mullion);
+    batch.addBox("pcLed", this.geos.unitBox, this.mats.pcLed, 0.05, 0.05, 0.02, 1.32, 1.26, northZ + 0.165, 0, { color: "#38bdf8" });
 
-    const steel = stdMat("#94a3b8", 0.28, 0.78);
-    const darkTrim = this.mats.mullion;
-    this._addBox(2.2, 2.55, 0.12, 0, 1.28, northZ + 0.14, darkTrim);
-    this._addBox(0.95, 2.4, 0.08, -0.5, 1.22, northZ + 0.19, steel);
-    this._addBox(0.95, 2.4, 0.08, 0.5, 1.22, northZ + 0.19, steel);
-
-    const elevSign = createSignTexture(
+    this._addSign(
+      signAtlas,
       archived.length ? `ARCHIVE ELEVATOR · ${archived.length} PAST RUNS` : "SEVERED FLOOR 01 · ELEVATOR",
-      { bg: "#111827", fg: "#fde68a", accent: "#f59e0b", width: 768, height: 100 },
+      { bg: "#0d1320", fg: "#fde68a", accent: "#f59e0b", width: 460, height: 64 },
+      2.6, 0.36, 0, 2.82, northZ + 0.16, 0,
     );
-    const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.36), new THREE.MeshBasicMaterial({ map: elevSign }));
-    signMesh.position.set(0, 2.82, northZ + 0.16);
-    this.worldGroup.add(signMesh);
 
-    // Mount archived run plaques beside the elevator
     archived.slice(0, 2).forEach((arch, i) => {
       const side = i === 0 ? -1 : 1;
-      const pTex = createSignTexture(arch.title || arch.room, {
-        bg: "#1e293b",
+      this._addSign(signAtlas, arch.title || arch.room, {
+        bg: "#162032",
         fg: "#cbd5e1",
         subtext: `${arch.messages || 0} posts · $${(arch.cost_usd || 0).toFixed(2)}`,
         accent: "#64748b",
-        width: 512,
-        height: 128,
-      });
-      const plaque = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 0.36), new THREE.MeshBasicMaterial({ map: pTex }));
-      plaque.position.set(side * 1.85, 1.65, northZ + 0.16);
-      this.worldGroup.add(plaque);
+        width: 300,
+        height: 84,
+      }, 1.15, 0.36, side * 1.85, 1.65, northZ + 0.16, 0);
     });
   }
 
-  _buildBay(room, bayIdx, side, centerZ) {
-    // side = -1 (left of hallway, extends X from -2.6 to -12.6)
-    // side = +1 (right of hallway, extends X from +2.6 to +12.6)
+  _buildBay(batch, signAtlas, pendingRigs, room, bayIdx, side, centerZ) {
     const innerX = side * HALL_HALF_W;
     const outerX = side * (HALL_HALF_W + BAY_DEPTH);
     const midX = (innerX + outerX) / 2;
@@ -636,94 +1302,74 @@ export class OfficeScene {
       yaw: side === -1 ? Math.PI / 2 : -Math.PI / 2,
     });
 
-    // Outer back wall (holds giant showcase screen)
-    this._addBox(0.26, CEILING_Y, BAY_SPAN + 0.25, outerX, CEILING_Y / 2, centerZ, this.mats.wall, { collide: true });
-    // North & South bay dividing walls
-    this._addBox(BAY_DEPTH, CEILING_Y, 0.24, midX, CEILING_Y / 2, minZ, this.mats.wall, { collide: true });
-    this._addBox(BAY_DEPTH, CEILING_Y, 0.24, midX, CEILING_Y / 2, maxZ, this.mats.wall, { collide: true });
+    // Bay perimeter walls + baseboard crevice AO strips
+    this._addStaticBox(batch, "wall", 0.26, CEILING_Y, BAY_SPAN + 0.25, outerX, CEILING_Y / 2, centerZ, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "wall", BAY_DEPTH, CEILING_Y, 0.24, midX, CEILING_Y / 2, minZ, this.mats.wall, { collide: true });
+    this._addStaticBox(batch, "wall", BAY_DEPTH, CEILING_Y, 0.24, midX, CEILING_Y / 2, maxZ, this.mats.wall, { collide: true });
+    this._addCreviceAO(batch, outerX - side * 0.38, centerZ, BAY_SPAN, 0.52, side === -1 ? Math.PI / 2 : -Math.PI / 2);
+    this._addCreviceAO(batch, midX, minZ + 0.36, BAY_DEPTH, 0.48, 0);
+    this._addCreviceAO(batch, midX, maxZ - 0.36, BAY_DEPTH, 0.48, Math.PI);
 
-    // Front glass partition wall facing hallway with wide open center doorway
+    // Front glass partition wall facing hallway with etched privacy stripe & dark anodized mullions
     const glassSideLen = (BAY_SPAN / 2) - DOOR_HALF_W;
     for (const zDir of [-1, 1]) {
       const segZ = centerZ + zDir * (DOOR_HALF_W + glassSideLen / 2);
-      // Lower half-wall knee panel
-      this._addBox(0.18, 0.96, glassSideLen, innerX, 0.48, segZ, this.mats.wall, { collide: true });
-      // Glass pane above knee wall
-      const pane = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.55, glassSideLen - 0.1), this.mats.glass);
-      pane.position.set(innerX, 1.75, segZ);
-      this.worldGroup.add(pane);
-      // Charcoal mullions
-      this._addBox(0.12, 0.08, glassSideLen, innerX, 0.98, segZ, this.mats.mullion);
-      this._addBox(0.12, 0.08, glassSideLen, innerX, 2.52, segZ, this.mats.mullion);
-      this._addBox(0.12, CEILING_Y, 0.12, innerX, CEILING_Y / 2, centerZ + zDir * DOOR_HALF_W, this.mats.mullion);
+      this._addStaticBox(batch, "wall", 0.18, 0.96, glassSideLen, innerX, 0.48, segZ, this.mats.wall, { collide: true });
+      this._addCreviceAO(batch, innerX - side * 0.34, segZ, glassSideLen, 0.46, side === -1 ? Math.PI / 2 : -Math.PI / 2);
+      batch.addBox("glass", this.geos.unitBox, this.mats.glass, 0.032, 1.54, glassSideLen - 0.1, innerX, 1.75, segZ, 0);
+      this._addStaticBox(batch, "mullion", 0.12, 0.075, glassSideLen, innerX, 0.98, segZ, this.mats.mullion);
+      this._addStaticBox(batch, "mullion", 0.12, 0.075, glassSideLen, innerX, 2.52, segZ, this.mats.mullion);
+      this._addStaticBox(batch, "mullion", 0.12, CEILING_Y, 0.12, innerX, CEILING_Y / 2, centerZ + zDir * DOOR_HALF_W, this.mats.mullion);
     }
 
-    // Header lintel above doorway + crisp Department Banner facing hallway
-    this._addBox(0.24, CEILING_Y - 2.52, BAY_SPAN, innerX, 2.52 + (CEILING_Y - 2.52) / 2, centerZ, this.mats.wall);
-    const bannerTex = createSignTexture(
+    // Header lintel + crisp Department Banner facing hallway (atlas-packed!)
+    this._addStaticBox(batch, "wall", 0.24, CEILING_Y - 2.52, BAY_SPAN, innerX, 2.52 + (CEILING_Y - 2.52) / 2, centerZ, this.mats.wall);
+    this._addSign(
+      signAtlas,
       room.ultra ? `★ ${(room.title || room.room).toUpperCase()} · ULTRA COOK` : (room.title || room.room).toUpperCase(),
       {
-        bg: room.ultra ? "#7c1d12" : "#1a2538",
+        bg: room.ultra ? "#7c1d12" : "#111b2b",
         fg: room.ultra ? "#fef08a" : "#f8fafc",
         accent: room.ultra ? "#f97316" : "#38bdf8",
-        width: 768,
-        height: 112,
+        width: 440,
+        height: 68,
       },
+      3.2, 0.52, innerX - side * 0.14, 2.95, centerZ, side === -1 ? Math.PI / 2 : -Math.PI / 2,
     );
-    const banner = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.52), new THREE.MeshBasicMaterial({ map: bannerTex }));
-    banner.position.set(innerX - side * 0.14, 2.95, centerZ);
-    banner.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-    this.worldGroup.add(banner);
 
-    // Bay number pillar badge ("01", "02", "03")
-    const numTex = createSignTexture(String(bayIdx + 1).padStart(2, "0"), {
-      bg: "#111827", fg: "#93c5fd", width: 128, height: 128,
-    });
-    const numBadge = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.42), new THREE.MeshBasicMaterial({ map: numTex }));
-    numBadge.position.set(innerX - side * 0.14, 2.25, centerZ - DOOR_HALF_W - 0.32);
-    numBadge.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-    this.worldGroup.add(numBadge);
+    this._addSign(signAtlas, String(bayIdx + 1).padStart(2, "0"), {
+      bg: "#0e1523", fg: "#93c5fd", width: 84, height: 84,
+    }, 0.42, 0.42, innerX - side * 0.14, 2.25, centerZ - DOOR_HALF_W - 0.32, side === -1 ? Math.PI / 2 : -Math.PI / 2);
 
-    // Ceiling fluorescent light tiles (molten orange in ultra_mode!)
-    const tileMat = room.ultra ? this.mats.ultraLightTile : this.mats.lightTile;
+    // Sculptural floor fiddle-leaf tree inside bay corner by the glass entrance
+    const treeX = innerX + side * 0.72;
+    const treeZ = centerZ + DOOR_HALF_W + 2.5;
+    batch.addTRS("floorTree", this.geos.floorTreeGeo, this.foliageMat, treeX, 0, treeZ, 0, bayIdx * 0.9, 0, 1, 1, 1, { castShadow: true });
+    batch.addTRS("contactShadow", this.geos.unitPlane, this.mats.contactShadow, treeX, 0.008, treeZ, -Math.PI / 2, 0, 0, 0.92, 0.92, 1);
+
     for (const dx of [3.0, 7.0]) {
       for (const dz of [-2.2, 2.2]) {
-        const tile = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.25), tileMat);
-        tile.rotation.x = Math.PI / 2;
-        tile.position.set(innerX + side * dx, CEILING_Y - 0.015, centerZ + dz);
-        this.worldGroup.add(tile);
+        this._addTroffer(batch, innerX + side * dx, centerZ + dz, 2.05, 1.20, Boolean(room.ultra));
       }
     }
-    const bayLight = new THREE.PointLight(room.ultra ? "#fb923c" : "#f0f7ff", room.ultra ? 0.95 : 0.65, 13, 1.5);
-    bayLight.position.set(midX, CEILING_Y - 0.35, centerZ);
-    this.worldGroup.add(bayLight);
 
-    // Giant Back-Wall Showcase Screen (facing inward toward hallway)
-    const showcase = new BayShowcaseDisplay();
-    showcase.update(room);
+    // Giant Back-Wall Showcase Screen (glass-lit emissive StandardMaterial!)
     const screenX = outerX - side * 0.18;
-    this._addBox(0.14, 2.45, 4.9, screenX, 1.72, centerZ, this.mats.blackMetal);
-    const screenMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.65, 2.26),
-      new THREE.MeshBasicMaterial({ map: showcase.texture }),
-    );
-    screenMesh.position.set(screenX - side * 0.08, 1.72, centerZ);
-    screenMesh.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-    this.worldGroup.add(screenMesh);
+    const showcase = new BayShowcaseDisplay(new THREE.Vector3(screenX, 1.72, centerZ));
+    showcase.update(room, { immediate: true });
+    this._addStaticBox(batch, "blackMetal", 0.14, 2.45, 4.9, screenX, 1.72, centerZ, this.mats.blackMetal);
+    batch.addTRS("contactShadow", this.geos.unitPlane, this.mats.contactShadow, outerX - side * 0.14, 1.68, centerZ, 0, side === -1 ? Math.PI / 2 : -Math.PI / 2, 0, 5.6, 2.95, 1);
+    this._addStaticPlane(4.65, 2.26, screenX - side * 0.08, 1.72, centerZ, side === -1 ? Math.PI / 2 : -Math.PI / 2, makeScreenMaterial(showcase.texture));
 
-    // Bay Kanban Whiteboard mounted on inner glass-side wall next to entrance
-    const kanban = new KanbanWhiteboardDisplay();
-    kanban.update(room);
+    // Glossy Dry-Erase Kanban Whiteboard mounted on inner glass-side wall
     const wbX = innerX + side * 0.16;
     const wbZ = centerZ - DOOR_HALF_W - 1.55;
-    this._addBox(0.08, 1.34, 2.24, wbX, 1.72, wbZ, this.mats.dividerTrim);
-    const wbMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.14, 1.22),
-      new THREE.MeshBasicMaterial({ map: kanban.texture }),
-    );
-    wbMesh.position.set(wbX + side * 0.05, 1.72, wbZ);
-    wbMesh.rotation.y = side === -1 ? -Math.PI / 2 : Math.PI / 2;
-    this.worldGroup.add(wbMesh);
+    const kanban = new KanbanWhiteboardDisplay(new THREE.Vector3(wbX, 1.72, wbZ));
+    kanban.update(room, { immediate: true });
+    this._addStaticBox(batch, "dividerTrim", 0.08, 1.34, 2.24, wbX, 1.72, wbZ, this.mats.dividerTrim);
+    // Dry-erase marker tray beneath board
+    this._addStaticBox(batch, "brushedSteel", 0.12, 0.035, 1.4, wbX + side * 0.05, 1.03, wbZ, this.mats.brushedSteel);
+    this._addStaticPlane(2.14, 1.22, wbX + side * 0.05, 1.72, wbZ, side === -1 ? -Math.PI / 2 : Math.PI / 2, makeWhiteboardMaterial(kanban.texture));
 
     this.interactables.push({
       type: "kanban",
@@ -741,7 +1387,6 @@ export class OfficeScene {
       midX,
       showcase,
       kanban,
-      light: bayLight,
     });
 
     this.interactables.push({
@@ -767,71 +1412,66 @@ export class OfficeScene {
       const deskZ = centerZ + wallSide * (BAY_SPAN / 2 - 0.95);
       const rotY = wallSide === -1 ? 0 : Math.PI;
       if (i < members.length) {
-        this._buildCubicle(room, members[i], deskX, deskZ, rotY);
+        this._buildCubicle(batch, signAtlas, pendingRigs, room, members[i], deskX, deskZ, rotY);
       } else {
-        this._buildOpenSeatCubicle(room, deskX, deskZ, rotY);
+        this._buildOpenSeatCubicle(batch, signAtlas, room, deskX, deskZ, rotY);
       }
     }
   }
 
-  _buildOpenSeatCubicle(room, x, z, rotY) {
-    const group = new THREE.Group();
-    group.position.set(x, 0, z);
-    group.rotation.y = rotY;
-    this.worldGroup.add(group);
-
+  _addCubicleShell(batch, x, z, rotY) {
     const partH = 1.38;
     const partW = 1.76;
     const partD = 1.05;
-    const backDiv = new THREE.Mesh(new THREE.BoxGeometry(partW, partH, 0.07), this.mats.divider);
-    backDiv.position.set(0, partH / 2, -0.52);
-    group.add(backDiv);
-    const backCap = new THREE.Mesh(new THREE.BoxGeometry(partW + 0.02, 0.04, 0.085), this.mats.dividerTrim);
-    backCap.position.set(0, partH + 0.01, -0.52);
-    group.add(backCap);
-
+    this._addLocalBox(batch, "divider", x, z, rotY, 0, partH / 2, -0.52, partW, partH, 0.07, this.mats.divider);
+    this._addLocalBox(batch, "dividerTrim", x, z, rotY, 0, partH + 0.01, -0.52, partW + 0.02, 0.04, 0.085, this.mats.dividerTrim);
     for (const s of [-1, 1]) {
-      const sideDiv = new THREE.Mesh(new THREE.BoxGeometry(0.07, partH, partD), this.mats.divider);
-      sideDiv.position.set(s * (partW / 2 - 0.03), partH / 2, -0.52 + partD / 2);
-      group.add(sideDiv);
+      this._addLocalBox(batch, "divider", x, z, rotY, s * (partW / 2 - 0.03), partH / 2, -0.52 + partD / 2, 0.07, partH, partD, this.mats.divider);
+      this._addLocalBox(batch, "dividerTrim", x, z, rotY, s * (partW / 2 - 0.03), partH + 0.01, -0.52 + partD / 2, 0.085, 0.04, partD + 0.02, this.mats.dividerTrim);
     }
 
-    const plateTex = createSignTexture("+ OPEN SEAT", {
-      bg: "#0b292e", fg: "#5eead4", subtext: "Press E to hire worker", accent: "#14b8a6", width: 384, height: 88,
-    });
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.19, 0.03), [
-      this.mats.blackMetal, this.mats.blackMetal,
-      this.mats.blackMetal, this.mats.blackMetal,
-      new THREE.MeshBasicMaterial({ map: plateTex }),
-      new THREE.MeshBasicMaterial({ map: plateTex }),
-    ]);
-    plate.position.set(0, partH + 0.20, -0.52);
-    group.add(plate);
+    this._addLocalBox(batch, "deskTop", x, z, rotY, 0, 0.74, -0.09, 1.64, 0.052, 0.80, this.mats.deskTop);
+    for (const lx of [-0.74, 0.74]) {
+      this._addLocalBox(batch, "brushedSteel", x, z, rotY, lx, 0.36, -0.10, 0.045, 0.71, 0.055, this.mats.brushedSteel);
+      this._addLocalBox(batch, "brushedSteel", x, z, rotY, lx, 0.02, -0.10, 0.055, 0.035, 0.68, this.mats.brushedSteel);
+    }
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, 0, 0.65, -0.36, 1.38, 0.09, 0.06, this.mats.blackMetal);
 
-    const desk = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.055, 0.80), this.mats.deskTop);
-    desk.position.set(0, 0.74, -0.09);
-    group.add(desk);
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, 0, partH + 0.20, -0.52, 0.84, 0.20, 0.03, this.mats.blackMetal);
+    for (const px of [-0.28, 0.28]) {
+      this._addLocalTRS(batch, "dividerTrimCyl", this.geos.cyl10, x, z, rotY, px, partH + 0.07, -0.52, 0, 0, 0, 0.024, 0.14, 0.024, this.mats.dividerTrim, { castShadow: true });
+    }
+
+    // Floor contact AO + under-desk shadow cave
+    this._addLocalTRS(batch, "contactShadow", this.geos.unitPlane, x, z, rotY, 0, 0.008, 0.06, -Math.PI / 2, 0, 0, 2.15, 1.75, 1, this.mats.contactShadow);
+    this._addLocalTRS(batch, "contactShadow", this.geos.unitPlane, x, z, rotY, 0, 0.009, -0.12, -Math.PI / 2, 0, 0, 1.72, 0.95, 1, this.mats.contactShadow);
+  }
+
+  _buildOpenSeatCubicle(batch, signAtlas, room, x, z, rotY) {
+    const partH = 1.38;
+    this._addCubicleShell(batch, x, z, rotY);
+
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    const openOpts = { bg: "#082227", fg: "#5eead4", subtext: "Press E to hire worker", accent: "#14b8a6", width: 256, height: 60 };
+    this._addSign(signAtlas, "+ OPEN SEAT", openOpts, 0.82, 0.19, x + (-0.504) * sin, partH + 0.20, z + (-0.504) * cos, rotY);
+    this._addSign(signAtlas, "+ OPEN SEAT", openOpts, 0.82, 0.19, x + (-0.536) * sin, partH + 0.20, z + (-0.536) * cos, rotY + Math.PI);
+
+    // Monitor stand + bezel + glowing open-seat screen
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, -0.08, 0.778, -0.28, 0.24, 0.018, 0.16, this.mats.blackMetal);
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, -0.08, 0.89, -0.32, 0.055, 0.22, 0.04, this.mats.blackMetal);
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, -0.08, 1.09, -0.28, 0.86, 0.54, 0.032, this.mats.blackMetal);
 
     const openTex = createOpenSeatTexture(room.title || room.room);
-    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.54, 0.032), this.mats.blackMetal);
-    bezel.position.set(-0.08, 1.09, -0.28);
-    group.add(bezel);
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.81, 0.49), new THREE.MeshBasicMaterial({ map: openTex }));
-    screen.position.set(-0.08, 1.09, -0.262);
-    group.add(screen);
+    const sx = x + (-0.08) * cos + (-0.262) * sin;
+    const sz = z - (-0.08) * sin + (-0.262) * cos;
+    this._addStaticPlane(0.81, 0.49, sx, 1.09, sz, rotY, makeScreenMaterial(openTex));
 
-    const cosR = Math.cos(rotY);
-    const sinR = Math.sin(rotY);
-    const deskWorldX = x + (-0.09) * sinR;
-    const deskWorldZ = z + (-0.09) * cosR;
-    this.colliders.push({
-      minX: deskWorldX - 0.88,
-      maxX: deskWorldX + 0.88,
-      minZ: deskWorldZ - 0.56,
-      maxZ: deskWorldZ + 0.56,
-    });
+    const deskWorldX = x + (-0.09) * sin;
+    const deskWorldZ = z + (-0.09) * cos;
+    this._addCollider(deskWorldX, deskWorldZ, 1.76, 1.12);
 
-    const worldPos = new THREE.Vector3(-0.08, 1.1, 0.55).applyAxisAngle(new THREE.Vector3(0, 1, 0), rotY).add(new THREE.Vector3(x, 0, z));
+    const worldPos = new THREE.Vector3(-0.08, 1.1, 0.55).applyAxisAngle(_upAxis, rotY).add(new THREE.Vector3(x, 0, z));
     this.interactables.push({
       type: "hire",
       id: `hire::${room.room}`,
@@ -842,181 +1482,116 @@ export class OfficeScene {
     });
   }
 
-  _buildCubicle(room, member, x, z, rotY) {
-    const group = new THREE.Group();
-    group.position.set(x, 0, z);
-    group.rotation.y = rotY;
-    this.worldGroup.add(group);
-
+  _buildCubicle(batch, signAtlas, pendingRigs, room, member, x, z, rotY) {
     const partH = 1.38;
-    const partW = 1.76;
-    const partD = 1.05;
-    const backDiv = new THREE.Mesh(new THREE.BoxGeometry(partW, partH, 0.07), this.mats.divider);
-    backDiv.position.set(0, partH / 2, -0.52);
-    group.add(backDiv);
-    const backCap = new THREE.Mesh(new THREE.BoxGeometry(partW + 0.02, 0.04, 0.085), this.mats.dividerTrim);
-    backCap.position.set(0, partH + 0.01, -0.52);
-    group.add(backCap);
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
 
-    for (const s of [-1, 1]) {
-      const sideDiv = new THREE.Mesh(new THREE.BoxGeometry(0.07, partH, partD), this.mats.divider);
-      sideDiv.position.set(s * (partW / 2 - 0.03), partH / 2, -0.52 + partD / 2);
-      group.add(sideDiv);
-      const sideCap = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.04, partD + 0.02), this.mats.dividerTrim);
-      sideCap.position.set(s * (partW / 2 - 0.03), partH + 0.01, -0.52 + partD / 2);
-      group.add(sideCap);
-    }
+    this._addCubicleShell(batch, x, z, rotY);
 
     const modelTag = member.appearance?.model_label || "";
     const subLabel = [modelTag, member.track || member.lens || member.role].filter(Boolean).join(" · ");
-    const nameTex = createSignTexture(member.agent, {
-      bg: "#172030",
+    const plateOpts = {
+      bg: "#101827",
       fg: "#f8fafc",
       subtext: subLabel,
       accent: member.appearance?.accent || "#38bdf8",
-      width: 448,
-      height: 96,
-    });
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.20, 0.03), [
-      this.mats.blackMetal, this.mats.blackMetal,
-      this.mats.blackMetal, this.mats.blackMetal,
-      new THREE.MeshBasicMaterial({ map: nameTex }),
-      new THREE.MeshBasicMaterial({ map: nameTex }),
-    ]);
-    plate.position.set(0, partH + 0.20, -0.52);
-    group.add(plate);
-    for (const px of [-0.28, 0.28]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.14, 6), this.mats.dividerTrim);
-      post.position.set(px, partH + 0.07, -0.52);
-      group.add(post);
-    }
+      width: 280,
+      height: 64,
+    };
+    this._addSign(signAtlas, member.agent, plateOpts, 0.82, 0.19, x + (-0.504) * sin, partH + 0.20, z + (-0.504) * cos, rotY);
+    this._addSign(signAtlas, member.agent, plateOpts, 0.82, 0.19, x + (-0.536) * sin, partH + 0.20, z + (-0.536) * cos, rotY + Math.PI);
 
-    // Warm oak desktop + steel legs
-    const desk = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.055, 0.80), this.mats.deskTop);
-    desk.position.set(0, 0.74, -0.09);
-    desk.castShadow = true;
-    desk.receiveShadow = true;
-    group.add(desk);
-
-    // Desk mat, keyboard, mouse
-    const matMesh = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.008, 0.36), this.mats.deskMat);
-    matMesh.position.set(-0.08, 0.772, 0.05);
-    group.add(matMesh);
-    const kb = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.018, 0.14), stdMat("#e2e8f0", 0.5, 0.1));
-    kb.position.set(-0.14, 0.784, 0.08);
-    group.add(kb);
-    const mouse = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, 0.095), stdMat("#f1f5f9", 0.4, 0.1));
-    mouse.position.set(0.20, 0.784, 0.09);
-    group.add(mouse);
-
-    // Live Monitor + Stand
-    const standBase = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.018, 0.16), this.mats.blackMetal);
-    standBase.position.set(-0.08, 0.778, -0.28);
-    group.add(standBase);
-    const standNeck = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.22, 0.04), this.mats.blackMetal);
-    standNeck.position.set(-0.08, 0.89, -0.32);
-    group.add(standNeck);
-
-    const monitor = new WorkerMonitorDisplay();
-    monitor.update(room, member);
-    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.90, 0.56, 0.032), this.mats.blackMetal);
-    bezel.position.set(-0.08, 1.10, -0.28);
-    group.add(bezel);
-    const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.85, 0.52),
-      new THREE.MeshBasicMaterial({ map: monitor.texture }),
-    );
-    screen.position.set(-0.08, 1.10, -0.262);
-    group.add(screen);
-
+    this._addLocalBox(batch, "deskMat", x, z, rotY, -0.08, 0.771, 0.05, 0.84, 0.008, 0.36, this.mats.deskMat, { receiveShadow: true });
+    this._addLocalBox(batch, "keyboard", x, z, rotY, -0.14, 0.783, 0.08, 0.42, 0.016, 0.14, this.mats.keyboard);
+    this._addLocalBox(batch, "keyboard", x, z, rotY, 0.20, 0.783, 0.09, 0.058, 0.018, 0.095, this.mats.keyboard);
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, -0.08, 0.778, -0.28, 0.24, 0.018, 0.16, this.mats.blackMetal);
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, -0.08, 0.89, -0.32, 0.055, 0.22, 0.04, this.mats.blackMetal);
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, -0.08, 1.10, -0.28, 0.90, 0.56, 0.032, this.mats.blackMetal);
     for (const sx of [-0.59, 0.43]) {
-      const spk = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.15, 0.10), this.mats.blackMetal);
-      spk.position.set(sx, 0.85, -0.26);
-      group.add(spk);
+      this._addLocalBox(batch, "blackMetal", x, z, rotY, sx, 0.85, -0.26, 0.09, 0.15, 0.10, this.mats.blackMetal);
     }
+    this._addLocalBox(batch, "blackMetal", x, z, rotY, 0.62, 0.99, -0.15, 0.22, 0.46, 0.44, this.mats.blackMetal);
+    const ledRef = this._addLocalBox(batch, "pcLed", x, z, rotY, 0.62, 0.99, 0.075, 0.018, 0.34, 0.015, this.mats.pcLed, { color: "#22c55e" });
 
-    // Black PC Tower with live state LED strip
-    const pc = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.46, 0.44), this.mats.blackMetal);
-    pc.position.set(0.62, 0.99, -0.15);
-    group.add(pc);
-    const ledMat = new THREE.MeshStandardMaterial({ color: "#22c55e", emissive: "#22c55e", emissiveIntensity: 1.5 });
-    const led = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.34, 0.015), ledMat);
-    led.position.set(0.62, 0.99, 0.075);
-    group.add(led);
+    const glowRef = this._addLocalTRS(
+      batch, "screenGlow", this.geos.unitPlane, x, z, rotY,
+      -0.08, 0.778, -0.02, -Math.PI / 2, 0, 0, 1.15, 0.72, 1,
+      this.mats.glowHalo, { color: "#38bdf8" },
+    );
 
-    // Desk props: potted plant, ceramic mug, sticky notes pinned to divider wall
-    const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.045, 0.10, 10), stdMat("#c26d48", 0.8, 0.05));
-    pot.position.set(-0.68, 0.82, -0.22);
-    group.add(pot);
-    const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.09, 0), stdMat("#2f855a", 0.85, 0.02));
-    foliage.position.set(-0.68, 0.93, -0.22);
-    group.add(foliage);
+    // Desk props, lamp pool, and desktop contact AO pads
+    this._addLocalTRS(batch, "terracottaPot", this.geos.potGeo, x, z, rotY, -0.68, 0.82, -0.22, 0, 0, 0, 1, 1, 1, this.mats.terracotta, { castShadow: true, receiveShadow: true });
+    this._addLocalTRS(batch, "plantFoliage", this.geos.plantFoliage, x, z, rotY, -0.68, 0.87, -0.22, 0, (member.appearance?.seed || 0) * 1.1, 0, 1, 1, 1, this.foliageMat, { castShadow: true, receiveShadow: true });
+    this._addLocalTRS(batch, "deskLamp", this.geos.deskLampGeo, x, z, rotY, 0.44, 0.768, -0.34, 0, -0.55, 0, 1, 1, 1, this.lampMat, { castShadow: true, receiveShadow: true });
+    this._addLocalBox(batch, "pcLed", x, z, rotY, 0.38, 1.07, -0.24, 0.055, 0.012, 0.055, this.mats.pcLed, { color: "#ffe1a6" });
+    this._addLocalTRS(batch, "lampPool", this.geos.unitPlane, x, z, rotY, 0.32, 0.770, -0.18, -Math.PI / 2, 0, 0, 0.68, 0.68, 1, this.mats.lampPool, { color: "#ffcf85" });
+    this._addLocalTRS(batch, "ceramicMug", this.geos.mugGeo, x, z, rotY, -0.62, 0.81, 0.06, 0, 0, 0, 1, 1, 1, this.mats.ceramic, { color: "#f8fafc", castShadow: true, receiveShadow: true });
 
-    const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.08, 10), stdMat("#f8fafc", 0.35, 0.05));
-    mug.position.set(-0.62, 0.81, 0.06);
-    group.add(mug);
+    this._addLocalTRS(batch, "contactShadow", this.geos.unitPlane, x, z, rotY, -0.08, 0.768, -0.27, -Math.PI / 2, 0, 0, 0.42, 0.28, 1, this.mats.contactShadow);
+    this._addLocalTRS(batch, "contactShadow", this.geos.unitPlane, x, z, rotY, 0.62, 0.768, -0.15, -Math.PI / 2, 0, 0, 0.38, 0.58, 1, this.mats.contactShadow);
+    this._addLocalTRS(batch, "contactShadow", this.geos.unitPlane, x, z, rotY, -0.68, 0.768, -0.22, -Math.PI / 2, 0, 0, 0.22, 0.22, 1, this.mats.contactShadow);
+    this._addLocalTRS(batch, "contactShadow", this.geos.unitPlane, x, z, rotY, -0.62, 0.768, 0.06, -Math.PI / 2, 0, 0, 0.14, 0.14, 1, this.mats.contactShadow);
 
     for (let s = 0; s < 3; s++) {
-      const note = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.11, 0.11),
-        new THREE.MeshBasicMaterial({ color: STICKY_COLORS[(s + (member.appearance?.seed || 0)) % STICKY_COLORS.length] }),
+      this._addLocalTRS(
+        batch, "stickyNote", this.geos.unitPlane, x, z, rotY,
+        -0.64 + s * 0.14, 1.12 + (s % 2) * 0.06, -0.478,
+        0, 0, (s - 1) * 0.08, 0.11, 0.11, 1,
+        this.mats.stickyNote,
+        { color: STICKY_COLORS[(s + (member.appearance?.seed || 0)) % STICKY_COLORS.length] },
       );
-      note.position.set(-0.64 + s * 0.14, 1.12 + (s % 2) * 0.06, -0.478);
-      note.rotation.z = (s - 1) * 0.08;
-      group.add(note);
     }
 
-    const beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.065, 0.075, 0.11, 12),
-      new THREE.MeshStandardMaterial({ color: "#ef4444", emissive: "#ef4444", emissiveIntensity: 2.2 }),
-    );
+    const monWorldX = x + (-0.08) * cos + (-0.262) * sin;
+    const monWorldZ = z - (-0.08) * sin + (-0.262) * cos;
+    const monitor = new WorkerMonitorDisplay(new THREE.Vector3(monWorldX, 1.10, monWorldZ));
+    monitor.update(room, member, { immediate: true });
+    this._addStaticPlane(0.85, 0.52, monWorldX, 1.10, monWorldZ, rotY, makeScreenMaterial(monitor.texture));
+
+    const chairWorldX = x + (-0.08) * cos + 0.52 * sin;
+    const chairWorldZ = z - (-0.08) * sin + 0.52 * cos;
+    const boxWorldX = x + (-0.30) * cos + (-0.16) * sin;
+    const boxWorldZ = z - (-0.30) * sin + (-0.16) * cos;
+    batch.addTRS("chairBase", this.charAssets.chairBaseGeo, this.charAssets.chairMat, chairWorldX, 0, chairWorldZ, 0, rotY, 0, 1, 1, 1, { castShadow: true, receiveShadow: true });
+    const swivelRef = batch.addTRS("chairSwivel", this.charAssets.chairSwivelGeo, this.charAssets.chairMat, chairWorldX, 0, chairWorldZ, 0, rotY, 0, 1, 1, 1, { castShadow: true, receiveShadow: true });
+    const isRetired = member.state === "retired" || member.state === "gone";
+    batch.addTRS("lowerBody", this.charAssets.lowerBodyGeo, this.charAssets.bodyMat, chairWorldX, 0, chairWorldZ, 0, rotY, 0, isRetired ? 0 : 1, isRetired ? 0 : 1, isRetired ? 0 : 1, { castShadow: true, receiveShadow: true });
+    batch.addTRS("bankerBox", this.charAssets.bankerBoxGeo, this.charAssets.bankerMat, boxWorldX, 0.76, boxWorldZ, 0, rotY, 0, isRetired ? 1 : 0, isRetired ? 1 : 0, isRetired ? 1 : 0, { castShadow: true, receiveShadow: true });
+
+    const group = new THREE.Group();
+    group.position.set(x, 0, z);
+    group.rotation.y = rotY;
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
+    this.worldGroup.add(group);
+
+    const beacon = new THREE.Mesh(this.geos.beaconGeo, this._beaconMat);
     beacon.position.set(0.68, partH + 0.09, -0.52);
     beacon.visible = member.state === "blocked";
+    beacon.matrixAutoUpdate = false;
+    beacon.updateMatrix();
     group.add(beacon);
 
-    const att = member.attention;
-    const blockedColor = "#ef4444";
-    const attentionBeamMat = new THREE.MeshStandardMaterial({
-      color: blockedColor,
-      emissive: blockedColor,
-      emissiveIntensity: 1.6,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    });
     const attentionBeam = new THREE.Group();
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.18, 1.7, 10, 1, true), attentionBeamMat);
+    const pillar = new THREE.Mesh(this.geos.pillarGeo, this._attentionBeamMat);
     pillar.position.set(-0.08, 2.35, 0.12);
-    const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), attentionBeamMat);
+    pillar.matrixAutoUpdate = false;
+    pillar.updateMatrix();
+    const diamond = new THREE.Mesh(this.geos.diamondGeo, this._attentionBeamMat);
     diamond.position.set(-0.08, 2.25, 0.12);
-    const attTagTex = createSignTexture("! BLOCKED", {
-      bg: blockedColor, fg: "#ffffff", width: 256, height: 64,
-    });
-    const attTag = new THREE.Sprite(new THREE.SpriteMaterial({ map: attTagTex, transparent: true }));
+    const attTag = new THREE.Sprite(this._blockedSpriteMat);
     attTag.scale.set(0.68, 0.17, 1);
     attTag.position.set(-0.08, 2.62, 0.12);
     attentionBeam.add(pillar, diamond, attTag);
-    attentionBeam.visible = Boolean(att);
+    attentionBeam.visible = Boolean(member.attention);
     group.add(attentionBeam);
 
-    // Articulated stylized Severance office human seated at desk
-    const rig = new OfficeWorkerRig(member);
-    rig.root.position.set(-0.08, 0, 0.52);
-    group.add(rig.root);
+    const deskWorldX = x + (-0.09) * sin;
+    const deskWorldZ = z + (-0.09) * cos;
+    this._addCollider(deskWorldX, deskWorldZ, 1.76, 1.12);
 
-    // Desk AABB collider (leaves room behind chair to walk close!)
-    const cosR = Math.cos(rotY);
-    const sinR = Math.sin(rotY);
-    const deskWorldX = x + (-0.09) * sinR;
-    const deskWorldZ = z + (-0.09) * cosR;
-    this.colliders.push({
-      minX: deskWorldX - 0.88,
-      maxX: deskWorldX + 0.88,
-      minZ: deskWorldZ - 0.56,
-      maxZ: deskWorldZ + 0.56,
-    });
-
-    const worldInteractPos = new THREE.Vector3(-0.08, 1.1, 0.55).applyAxisAngle(new THREE.Vector3(0, 1, 0), rotY).add(new THREE.Vector3(x, 0, z));
+    const worldInteractPos = new THREE.Vector3(-0.08, 1.1, 0.55).applyAxisAngle(_upAxis, rotY).add(new THREE.Vector3(x, 0, z));
     const interactable = {
       type: "worker",
       id: `${room.room}::${member.agent}`,
@@ -1027,33 +1602,62 @@ export class OfficeScene {
     };
     this.interactables.push(interactable);
 
-    this.desks.set(interactable.id, {
+    const deskRec = {
       room,
       member,
       group,
       monitor,
-      rig,
-      ledMat,
+      rig: null,
+      ledIdx: ledRef.index,
+      glowIdx: glowRef.index,
+      lastLedHex: "#22c55e",
       beacon,
       attentionBeam,
-      attentionBeamMat,
+      attentionDiamond: diamond,
       worldPos: worldInteractPos,
       interactable,
+    };
+    this.desks.set(interactable.id, deskRec);
+
+    pendingRigs.push({
+      member,
+      group,
+      deskRec,
+      chairIdx: swivelRef.index,
+      chairWorldX,
+      chairWorldZ,
+      boxWorldX,
+      boxWorldZ,
+      rotY,
     });
   }
 
   _spawnStickyBurst(origin) {
-    for (let i = 0; i < 14; i++) {
-      const mesh = new THREE.Mesh(this.stickyGeo, this.stickyMats[i % this.stickyMats.length]);
-      mesh.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.2 + Math.random() * 0.2, (Math.random() - 0.5) * 0.4));
-      this.worldGroup.add(mesh);
-      this.particles.push({
-        mesh,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 3.4, 1.8 + Math.random() * 2.2, (Math.random() - 0.5) * 3.4),
-        rot: new THREE.Vector3((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12),
-        life: 1.6 + Math.random() * 0.7,
-      });
+    const initParticle = (p) => {
+      if (!p.active) this._activeParticleCount++;
+      p.active = true;
+      p.pos.set(
+        origin.x + (Math.random() - 0.5) * 0.4,
+        origin.y + 0.2 + Math.random() * 0.2,
+        origin.z + (Math.random() - 0.5) * 0.4,
+      );
+      p.vel.set((Math.random() - 0.5) * 3.4, 1.8 + Math.random() * 2.2, (Math.random() - 0.5) * 3.4);
+      p.rot.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      p.rotVel.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12);
+      p.life = 1.6 + Math.random() * 0.7;
+    };
+    let spawned = 0;
+    for (let i = 0; i < MAX_STICKY_PARTICLES && spawned < 14; i++) {
+      if (!this.particleState[i].active) {
+        initParticle(this.particleState[i]);
+        spawned++;
+      }
     }
+    for (let i = 0; i < MAX_STICKY_PARTICLES && spawned < 14; i++) {
+      initParticle(this.particleState[i]);
+      spawned++;
+    }
+    this.particlePool.visible = true;
   }
 
   throwHands() {
@@ -1062,16 +1666,16 @@ export class OfficeScene {
     this.swingSide *= -1;
     this.cameraPunch = 0.08;
 
-    // Check if a worker is right in front of the player within reach!
-    const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(0, this.yaw, 0, "YXZ"));
+    _scratchEuler.set(0, this.yaw, 0, "YXZ");
+    _scratchForward.set(0, 0, -1).applyEuler(_scratchEuler);
     let hitDesk = null;
     let bestScore = Infinity;
     for (const desk of this.desks.values()) {
-      const toDesk = desk.worldPos.clone().sub(this.playerPos);
-      toDesk.y = 0;
-      const dist = toDesk.length();
+      _scratchDelta.subVectors(desk.worldPos, this.playerPos);
+      _scratchDelta.y = 0;
+      const dist = _scratchDelta.length();
       if (dist > 2.75) continue;
-      const dot = toDesk.normalize().dot(forward);
+      const dot = _scratchDelta.divideScalar(Math.max(0.0001, dist)).dot(_scratchForward);
       if (dot > 0.42 && dist < bestScore) {
         bestScore = dist;
         hitDesk = desk;
@@ -1082,6 +1686,7 @@ export class OfficeScene {
       this.audio.playSwing(true);
       hitDesk.rig.triggerSlap(1.0);
       this._spawnStickyBurst(hitDesk.worldPos);
+      this.renderer.shadowMap.needsUpdate = true;
       this.callbacks.onSlapWorker?.(hitDesk.room, hitDesk.member);
     } else {
       this.audio.playSwing(false);
@@ -1091,20 +1696,21 @@ export class OfficeScene {
   _resolveCollisions(pos) {
     pos.x = THREE.MathUtils.clamp(pos.x, this.floorBounds.minX + 0.5, this.floorBounds.maxX - 0.5);
     pos.z = THREE.MathUtils.clamp(pos.z, this.floorBounds.minZ + 0.5, this.floorBounds.maxZ - 0.5);
-    for (const box of this.colliders) {
+    const r2 = PLAYER_RADIUS * PLAYER_RADIUS;
+    for (let i = 0; i < this.colliders.length; i++) {
+      const box = this.colliders[i];
       const cx = THREE.MathUtils.clamp(pos.x, box.minX, box.maxX);
       const cz = THREE.MathUtils.clamp(pos.z, box.minZ, box.maxZ);
       const dx = pos.x - cx;
       const dz = pos.z - cz;
       const distSq = dx * dx + dz * dz;
-      if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+      if (distSq < r2) {
         const dist = Math.sqrt(distSq);
         if (dist > 0.0001) {
           const push = PLAYER_RADIUS - dist;
           pos.x += (dx / dist) * push;
           pos.z += (dz / dist) * push;
         } else {
-          // Inside box edge fallback: push along shallowest axis
           const dl = Math.abs(pos.x - box.minX);
           const dr = Math.abs(box.maxX - pos.x);
           const dt = Math.abs(pos.z - box.minZ);
@@ -1116,6 +1722,85 @@ export class OfficeScene {
           else pos.z = box.maxZ + PLAYER_RADIUS;
         }
       }
+    }
+  }
+
+  _syncSunShadow(force = false) {
+    // Snap directional shadow frustum to 3m grid around player so shadows cover the entire active zone crisply!
+    const snapX = Math.round(this.playerPos.x / 3) * 3;
+    const snapZ = Math.round(this.playerPos.z / 3) * 3;
+    if (force || snapX !== this._lastShadowSnapX || snapZ !== this._lastShadowSnapZ) {
+      this._lastShadowSnapX = snapX;
+      this._lastShadowSnapZ = snapZ;
+      this.sunLight.target.position.set(snapX, 0, snapZ);
+      this.sunLight.position.set(snapX + 11, 13, snapZ + 9);
+      this.sunLight.target.updateMatrixWorld();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  _snapSpotToTroffer(troffers, spot, prev) {
+    const next = nearestTroffer(troffers, this.playerPos);
+    if (next && next !== prev) {
+      spot.position.set(next.x, CEILING_Y - 0.14, next.z);
+      spot.target.position.set(next.x, 0, next.z);
+      spot.target.updateMatrixWorld();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    return next;
+  }
+
+  _updateInteriorLights(elapsed) {
+    // Re-render shadows only when the active troffer changes.
+    this._activeHallTroffer = this._snapSpotToTroffer(this._hallTroffers, this.hallSpot, this._activeHallTroffer);
+    const activeHall = this._activeHallTroffer;
+    if (activeHall) {
+      const sag = activeHall.flicker ? ballastSag(elapsed, activeHall.phase) : 1;
+      this.hallSpot.intensity = 28 * sag;
+    }
+
+    const prevBay = this._activeBayTroffer;
+    const nextBay = this._snapSpotToTroffer(this._bayTroffers, this.baySpot, prevBay);
+    if (nextBay) {
+      this._activeBayTroffer = nextBay;
+      if (nextBay !== prevBay) {
+        this.baySpot.color.set(nextBay.ultra ? "#ff9e4a" : nextBay.warm ? "#ffebd2" : "#d8f0ec");
+      }
+      const baseIntensity = nextBay.ultra ? (30 + Math.sin(elapsed * 3.8) * 3.8) : nextBay.warm ? 25 : 28;
+      const sag = nextBay.flicker ? ballastSag(elapsed, nextBay.phase) : 1;
+      this.baySpot.intensity = baseIntensity * sag;
+    }
+
+    let flickerSag = 1;
+    if (activeHall?.flicker) flickerSag = ballastSag(elapsed, activeHall.phase);
+    else if (nextBay?.flicker) flickerSag = ballastSag(elapsed, nextBay.phase);
+    this._flickerTileMat.emissiveIntensity = this._flickerTileBase * (0.84 + 0.16 * flickerSag);
+
+    // Keep bounce fill elevated to avoid eye-level specular hotspots on wall screens.
+    let nearest = null;
+    let bestD2 = Infinity;
+    for (const bay of this.bays.values()) {
+      const dx = bay.midX - this.playerPos.x;
+      const dz = bay.centerZ - this.playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        nearest = bay;
+      }
+    }
+    if (nearest && bestD2 < 144) {
+      this.bayAccentLight.position.set(nearest.midX, 2.75, nearest.centerZ);
+      if (nearest.room.ultra) {
+        this.bayAccentLight.color.set("#fb923c");
+        this.bayAccentLight.intensity = 2.8 + Math.sin(elapsed * 3.8) * 0.35;
+      } else {
+        this.bayAccentLight.color.set("#dcebff");
+        this.bayAccentLight.intensity = 2.0;
+      }
+    } else {
+      this.bayAccentLight.position.set(this.playerPos.x, 2.8, this.playerPos.z);
+      this.bayAccentLight.color.set("#e2eeff");
+      this.bayAccentLight.intensity = 1.8;
     }
   }
 
@@ -1131,6 +1816,7 @@ export class OfficeScene {
       this.pitch = THREE.MathUtils.lerp(this._glide.startPitch, this._glide.endPitch, ease);
       this.camera.position.copy(this.playerPos);
       this.camera.rotation.set(this.pitch, this.yaw, 0, "YXZ");
+      this._syncSunShadow(false);
       if (u >= 1) this._glide = null;
       return;
     }
@@ -1143,26 +1829,25 @@ export class OfficeScene {
     if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) strafe -= 1;
 
     const speed = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight")) ? 6.4 : 3.9;
-    const moveDir = new THREE.Vector3();
+    _scratchMove.set(0, 0, 0);
     if (fwd !== 0 || strafe !== 0) {
       const sin = Math.sin(this.yaw);
       const cos = Math.cos(this.yaw);
-      moveDir.x = -sin * fwd + cos * strafe;
-      moveDir.z = -cos * fwd - sin * strafe;
-      moveDir.normalize().multiplyScalar(speed);
+      _scratchMove.x = -sin * fwd + cos * strafe;
+      _scratchMove.z = -cos * fwd - sin * strafe;
+      _scratchMove.normalize().multiplyScalar(speed);
     }
 
-    this.vel.lerp(moveDir, Math.min(1, dt * 13));
+    this.vel.lerp(_scratchMove, Math.min(1, dt * 13));
     this.playerPos.x += this.vel.x * dt;
     this.playerPos.z += this.vel.z * dt;
     this._resolveCollisions(this.playerPos);
+    this._syncSunShadow(false);
 
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
     if (horizSpeed > 0.35) {
       this.bobTime += dt * (horizSpeed * 2.35);
-      if (Math.sin(this.bobTime) < -0.92) {
-        this.audio.playFootstep();
-      }
+      if (Math.sin(this.bobTime) < -0.92) this.audio.playFootstep();
     }
 
     this.cameraPunch = Math.max(0, this.cameraPunch - dt * 0.45);
@@ -1179,7 +1864,7 @@ export class OfficeScene {
   _updateFirstPersonHands(dt, elapsed) {
     if (this.swingTimer > 0) {
       this.swingTimer = Math.max(0, this.swingTimer - dt);
-      const t = 1 - this.swingTimer / 0.30; // 0..1
+      const t = 1 - this.swingTimer / 0.30;
       const arc = Math.sin(t * Math.PI);
       const activeHand = this.swingSide > 0 ? this.fpRight : this.fpLeft;
       const idleHand = this.swingSide > 0 ? this.fpLeft : this.fpRight;
@@ -1206,16 +1891,18 @@ export class OfficeScene {
   }
 
   _updateTargetPrompt() {
-    const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(0, this.yaw, 0, "YXZ"));
+    _scratchEuler.set(0, this.yaw, 0, "YXZ");
+    _scratchForward.set(0, 0, -1).applyEuler(_scratchEuler);
     let best = null;
     let bestDist = Infinity;
-    for (const item of this.interactables) {
-      const delta = item.pos.clone().sub(this.playerPos);
-      delta.y = 0;
-      const dist = delta.length();
+    for (let i = 0; i < this.interactables.length; i++) {
+      const item = this.interactables[i];
+      _scratchDelta.subVectors(item.pos, this.playerPos);
+      _scratchDelta.y = 0;
+      const dist = _scratchDelta.length();
       const maxDist = item.type === "headroom" || item.type === "room" ? 3.8 : 2.65;
       if (dist > maxDist) continue;
-      const dot = delta.normalize().dot(forward);
+      const dot = _scratchDelta.divideScalar(Math.max(0.0001, dist)).dot(_scratchForward);
       if (dot > 0.35 && dist < bestDist) {
         bestDist = dist;
         best = item;
@@ -1228,56 +1915,106 @@ export class OfficeScene {
   }
 
   _updateParticles(dt) {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    if (this._activeParticleCount === 0) return;
+    let active = 0;
+    const damp = Math.exp(-1.1 * dt);
+    for (let i = 0; i < MAX_STICKY_PARTICLES; i++) {
+      const p = this.particleState[i];
+      if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
-        this.worldGroup.remove(p.mesh);
-        this.particles.splice(i, 1);
+        p.active = false;
+        this.particlePool.setMatrixAt(i, _scratchMat.compose(_scratchPos.set(0, -10, 0), _scratchQuat.identity(), _scratchZero));
         continue;
       }
+      active++;
       p.vel.y -= 4.8 * dt;
-      p.vel.multiplyScalar(Math.exp(-1.1 * dt));
-      p.mesh.position.addScaledVector(p.vel, dt);
-      if (p.mesh.position.y < 0.04) {
-        p.mesh.position.y = 0.04;
+      p.vel.multiplyScalar(damp);
+      p.pos.addScaledVector(p.vel, dt);
+      if (p.pos.y < 0.04) {
+        p.pos.y = 0.04;
         p.vel.set(0, 0, 0);
       }
-      p.mesh.rotation.x += p.rot.x * dt;
-      p.mesh.rotation.y += p.rot.y * dt;
-      p.mesh.rotation.z += p.rot.z * dt;
+      p.rot.x += p.rotVel.x * dt;
+      p.rot.y += p.rotVel.y * dt;
+      p.rot.z += p.rotVel.z * dt;
+      _scratchQuat.setFromEuler(p.rot);
+      _scratchScale.set(0.11, 0.11, 1);
+      this.particlePool.setMatrixAt(i, _scratchMat.compose(p.pos, _scratchQuat, _scratchScale));
     }
+    this._activeParticleCount = active;
+    this.particlePool.instanceMatrix.needsUpdate = true;
+    if (active === 0) this.particlePool.visible = false;
+  }
+
+  _updateDustMotes(elapsed) {
+    const mesh = this._dustMesh;
+    const px = this.playerPos.x;
+    const pz = this.playerPos.z;
+    const base = this._dustBase;
+    const phase = this._dustPhase;
+    _scratchQuat.copy(this.camera.quaternion);
+    for (let i = 0; i < DUST_MOTE_COUNT; i++) {
+      const i3 = i * 3;
+      const i2 = i * 2;
+      const ph = phase[i2];
+      const freq = phase[i2 + 1];
+      const driftX =
+        Math.sin(elapsed * (0.16 + freq * 0.14) + ph) * 0.34 +
+        Math.sin(elapsed * 0.09 + ph * 2.3) * 0.20;
+      const driftY = Math.sin(elapsed * (0.22 + freq * 0.10) + ph * 1.7) * 0.16;
+      const driftZ =
+        Math.cos(elapsed * (0.14 + freq * 0.13) + ph * 0.9) * 0.34 +
+        Math.cos(elapsed * 0.08 + ph * 1.4) * 0.20;
+      let relX = base[i3] - px + driftX;
+      relX = ((relX % DUST_SPAN) + DUST_SPAN) % DUST_SPAN - DUST_HALF_SPAN;
+      let relZ = base[i3 + 2] - pz + driftZ;
+      relZ = ((relZ % DUST_SPAN) + DUST_SPAN) % DUST_SPAN - DUST_HALF_SPAN;
+      let y = base[i3 + 1] + driftY;
+      y = DUST_Y_MIN + (((y - DUST_Y_MIN) % DUST_Y_SPAN) + DUST_Y_SPAN) % DUST_Y_SPAN;
+      const size = 0.018 + ((i * 7) % 11) * 0.0022;
+      _scratchPos.set(px + relX, y, pz + relZ);
+      _scratchScale.set(size, size, 1);
+      _scratchMat.compose(_scratchPos, _scratchQuat, _scratchScale);
+      mesh.setMatrixAt(i, _scratchMat);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  _updateFlashlight() {
+    if (this.flashlight.intensity <= 0) return;
+    _scratchEuler.set(this.pitch, this.yaw, 0, "YXZ");
+    _scratchForward.set(0, 0, -1).applyEuler(_scratchEuler);
+    _scratchRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    this.flashlight.position.copy(this.camera.position).addScaledVector(_scratchRight, 0.24);
+    this.flashlight.position.y -= 0.16;
+    this.flashlight.target.position.copy(this.flashlight.position).addScaledVector(_scratchForward, 7.0);
+    this.flashlight.target.updateMatrixWorld();
+  }
+
+  _updateCameraLeds(elapsed) {
+    const indices = this._cameraLedIndices;
+    if (indices.length === 0 || !this._pcLedMesh?.instanceColor) return;
+    const on = Math.sin(elapsed * 4.2) > 0.15;
+    if (on === this._cameraLedOn) return;
+    this._cameraLedOn = on;
+    _scratchCol.set(on ? "#ef4444" : "#3b0a0a");
+    for (let i = 0; i < indices.length; i++) {
+      this._pcLedMesh.setColorAt(indices[i], _scratchCol);
+    }
+    this._pcLedMesh.instanceColor.needsUpdate = true;
   }
 
   getMinimapState() {
-    const workers = [];
-    for (const d of this.desks.values()) {
-      workers.push({
-        agent: d.member.agent,
-        room: d.room.room,
-        state: d.member.state,
-        x: d.worldPos.x,
-        z: d.worldPos.z,
-      });
-    }
-    const bays = [];
-    for (const b of this.bays.values()) {
-      bays.push({
-        room: b.room.room,
-        title: b.room.title || b.room.room,
-        ultra: b.room.ultra,
-        side: b.side,
-        x: b.midX,
-        z: b.centerZ,
-        w: BAY_DEPTH,
-        d: BAY_SPAN,
-      });
+    for (let i = 0; i < this._minimapWorkers.length; i++) {
+      const w = this._minimapWorkers[i];
+      w.state = w.desk.member.state;
     }
     return {
       player: { x: this.playerPos.x, z: this.playerPos.z, yaw: this.yaw },
       bounds: this.floorBounds,
-      bays,
-      workers,
+      bays: this._minimapBays,
+      workers: this._minimapWorkers,
     };
   }
 
@@ -1292,27 +2029,58 @@ export class OfficeScene {
       this._updateFirstPersonHands(dt, elapsed);
       this._updateTargetPrompt();
       this._updateParticles(dt);
+      this._updateDustMotes(elapsed);
+      this._updateFlashlight();
+      this._updateCameraLeds(elapsed);
+      this._updateInteriorLights(elapsed);
 
+      // Flush up to 2 dirty display canvas uploads per frame (nearest to camera first!)
+      flushDisplayQueue(this.playerPos, 2);
+
+      // Shared pulsing materials (1 uniform update for all blocked desks!)
+      this._beaconMat.emissiveIntensity = 1.1 + Math.abs(Math.sin(elapsed * 6.5)) * 2.1;
+      this._attentionBeamMat.opacity = 0.24 + Math.abs(Math.sin(elapsed * 3.0)) * 0.24;
+
+      let anyChairSpun = false;
+      let anyNearAnimated = false;
       for (const desk of this.desks.values()) {
-        desk.rig.update(dt, elapsed, this.playerPos);
-        if (desk.beacon.visible) {
-          desk.beacon.material.emissiveIntensity = 1.1 + Math.abs(Math.sin(elapsed * 6.5)) * 2.1;
+        const dx = desk.worldPos.x - this.playerPos.x;
+        const dz = desk.worldPos.z - this.playerPos.z;
+        const distSq = dx * dx + dz * dz;
+        desk.rig.update(dt, elapsed, this.playerPos, distSq);
+        if (Math.abs(desk.rig.spinVel) > 0.05) anyChairSpun = true;
+        if (distSq < 144 && desk.member.state !== "retired" && desk.member.state !== "gone") {
+          anyNearAnimated = true;
         }
-        if (desk.attentionBeam?.visible) {
-          const d = desk.attentionBeam.children[1];
-          if (d) {
-            d.rotation.y = elapsed * 2.2;
-            d.position.y = 2.22 + Math.sin(elapsed * 3.5) * 0.10;
-          }
-          desk.attentionBeamMat.opacity = 0.24 + Math.abs(Math.sin(elapsed * 3.0)) * 0.24;
+        if (desk.attentionBeam?.visible && desk.attentionDiamond) {
+          desk.attentionDiamond.rotation.y = elapsed * 2.2;
+          desk.attentionDiamond.position.y = 2.22 + Math.sin(elapsed * 3.5) * 0.10;
         }
       }
 
-      // Pulse ultra bay lights subtly
-      for (const bay of this.bays.values()) {
-        if (bay.room.ultra) {
-          bay.light.intensity = 0.85 + Math.sin(elapsed * 3.8) * 0.18;
+      // Bounded 6 Hz shadow refresh while nearby workers animate arms/postures
+      if (anyNearAnimated) {
+        this._shadowAnimTimer = (this._shadowAnimTimer || 0) + dt;
+        if (this._shadowAnimTimer >= ANIM_SHADOW_INTERVAL) {
+          this._shadowAnimTimer = 0;
+          this.renderer.shadowMap.needsUpdate = true;
         }
+      }
+
+      if (this._chairSwivelNeedsUpload && this._chairSwivelMesh) {
+        this._chairSwivelMesh.instanceMatrix.needsUpdate = true;
+        this._chairSwivelNeedsUpload = false;
+        if (anyChairSpun) this.renderer.shadowMap.needsUpdate = true;
+      }
+      if (this._lowerBodyNeedsUpload && this._lowerBodyMesh) {
+        this._lowerBodyMesh.instanceMatrix.needsUpdate = true;
+        this._lowerBodyNeedsUpload = false;
+      }
+      if (this._bankerBoxNeedsUpload && this._bankerBoxMesh) {
+        this._bankerBoxMesh.instanceMatrix.needsUpdate = true;
+        this._bankerBoxNeedsUpload = false;
+        // Occupancy transition (active <-> retired) adds/removes worker shadow casters.
+        this.renderer.shadowMap.needsUpdate = true;
       }
 
       this.renderer.render(this.scene, this.camera);
