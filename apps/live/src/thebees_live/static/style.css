@@ -81,7 +81,9 @@ aside { padding: 15px 11px; background: var(--surface); border-right: 1px solid 
 aside > .row { padding: 0 5px 10px }
 aside .row .plain, .group > .plain + .plain, .column .plain { font-size: 17px; padding: 1px 7px }
 .group { gap: 0; margin: 2px 0 }
-.group > :first-child { flex: 1; display: flex; gap: 8px; align-items: center; text-align: left; padding-block: 8px }
+.group > :first-child { flex: 1; display: grid; grid-template-columns: auto 1fr auto; gap: 1px 8px; align-items: center; text-align: left; padding-block: 7px }
+.group small { grid-column: 2/-1; color: var(--dim); font-size: 11px; font-weight: 400; line-height: 1.35;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
 .group > :first-child span:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .group .muted { margin-left: auto; font-variant-numeric: tabular-nums }
 .dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 2px }
@@ -154,10 +156,13 @@ form button { margin-right: 6px }
 #error { position: fixed; bottom: 18px; right: 16px; max-width: 90vw; padding: 12px; background: #842632; color: white; border-radius: 6px }
 #error button { color: var(--ink); margin-left: 10px }
 .planning { grid-template-columns: clamp(210px,21vw,320px) 1fr }
-.plan { margin-top: 14px }
-.plan .row { gap: 1px }
-.plan .row b { flex: 1 }
-.plan > div + div button { display: block; text-align: left; width: 100%; padding: 7px 10px; font-weight: 400 }
+.plan > div + div button { display: block; text-align: left; width: 100%; padding: 5px 10px 5px 23px; font-weight: 400 }
+.room-picker { padding: 0 5px 16px }
+.about { padding: 8px 15px; border-bottom: 1px solid var(--line) }
+.overview { height: 100%; overflow: auto; padding: 5px 24px 24px }
+.overview .toolbar { padding: 15px 0 5px; border: 0 }
+.overview .toolbar h1 { max-width: none }
+.overview h3 { margin: 24px 0 8px }
 .chat-area, .chat { min-height: 0 }
 .chat { grid-template-columns: 1fr clamp(250px,25vw,380px) }
 .chat aside { border-left: 1px solid var(--line) }
@@ -218,6 +223,9 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
   .column { flex-basis: 74vw }
   .workspace, .chat-area { flex: 1 }
   .conversation { padding: 10px; flex: 1 }
+  .overview { padding: 0 12px 12px }
+  .room-picker { padding-bottom: 4px }
+  .planning > aside { max-height: 38dvh }
   .conversation form > * { margin-bottom: 4px }
   .chat aside { max-height: 18dvh }
   .monitor { padding: 12px }

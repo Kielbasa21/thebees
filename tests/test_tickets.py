@@ -54,7 +54,7 @@ class TestTickets(unittest.TestCase):
     def test_groups_crud_and_delete_guards(self):
         v0 = tickets.version(self.r)
         g1 = tickets.add_group(self.r, "Core", color="blue", description="Core engine", actor="alice")
-        g2 = tickets.add_group(self.r, "UI", color="teal", actor="alice")
+        g2 = tickets.add_group(self.r, "UI", color="teal", description="Pages", actor="alice")
         self.assertEqual(g1["id"], "g-1")
         self.assertEqual(g2["id"], "g-2")
         self.assertEqual(g1["color"], "blue")
@@ -93,7 +93,7 @@ class TestTickets(unittest.TestCase):
             tickets.delete_group(self.r, "g-999")
 
     def test_tickets_crud_filters_and_activity_cap(self):
-        g = tickets.add_group(self.r, "Backend", color="amber")
+        g = tickets.add_group(self.r, "Backend", color="amber", description="Servers")
         c = tickets.add_chat(self.r, "Auth redesign", actor="bob")
 
         t1 = tickets.add_ticket(
@@ -215,16 +215,20 @@ class TestTickets(unittest.TestCase):
         with self.assertRaises(KeyError):
             tickets.move_ticket(self.r, d["id"], "todo", actor="u", before="BEE-999")
 
-    def test_plan_groups_chats_messages_and_unlink(self):
-        pg1 = tickets.add_plan_group(self.r, "Q1", description="First quarter")
-        pg2 = tickets.add_plan_group(self.r, "Q2")
-        c = tickets.add_chat(self.r, "Roadmap", actor="alice", group=pg1["id"], summary="Draft")
+    def test_shared_groups_chats_messages_and_unlink(self):
+        pg1 = tickets.add_group(self.r, "Q1", description="First quarter")
+        pg2 = tickets.add_group(self.r, "Q2", description="Second quarter")
+        c = tickets.add_chat(self.r, "Roadmap", actor="alice", group=pg1["id"], room="hive", summary="Draft")
         self.assertEqual(c["id"], "PLAN-1")
         self.assertEqual(c["status"], "open")
         self.assertEqual(c["message_count"], 0)
         self.assertEqual(c["tickets"], [])
 
-        t = tickets.add_ticket(self.r, "Milestone 1", actor="alice", chat=c["id"])
+        t = tickets.add_ticket(self.r, "Milestone 1", actor="alice", chat=c["id"], group=pg1["id"])
+        self.assertEqual([x["id"] for x in tickets.list_chats(self.r, room="hive")], [c["id"]])
+        self.assertEqual(tickets.list_chats(self.r, room=""), [])
+        counted = tickets.list_groups(self.r)[0]
+        self.assertEqual((counted["ticket_count"], counted["chat_count"]), (1, 1))
         m1 = tickets.say(self.r, c["id"], "First idea", actor="alice")
         m2 = tickets.say(self.r, c["id"], "Looks good", actor="planner")
         self.assertNotEqual(m1["id"], m2["id"])
@@ -239,9 +243,10 @@ class TestTickets(unittest.TestCase):
         self.assertEqual(tickets.get_chat(self.r, c["id"])["status"], "planned")
 
         with self.assertRaises(ValueError):
-            tickets.delete_plan_group(self.r, pg1["id"])
-        moved = tickets.delete_plan_group(self.r, pg1["id"], move_to=pg2["id"])
-        self.assertEqual(moved["moved"], 1)
+            tickets.delete_group(self.r, pg1["id"])
+        moved = tickets.delete_group(self.r, pg1["id"], move_to=pg2["id"])
+        self.assertEqual(moved["moved"], 2)
+        self.assertEqual(tickets.get_ticket(self.r, t["id"])["group"], pg2["id"])
         self.assertEqual(tickets.list_chats(self.r, group=pg2["id"])[0]["id"], c["id"])
 
         # Deleting chat unlinks tickets and logs activity.
@@ -269,9 +274,10 @@ class TestTickets(unittest.TestCase):
 
         # Validation failures.
         for fn in (
-            lambda: tickets.add_group(self.r, ""),
-            lambda: tickets.add_group(self.r, "x" * 201),
-            lambda: tickets.add_group(self.r, "bad", color="neon"),
+            lambda: tickets.add_group(self.r, "", description="d"),
+            lambda: tickets.add_group(self.r, "x" * 201, description="d"),
+            lambda: tickets.add_group(self.r, "bad", color="neon", description="d"),
+            lambda: tickets.add_group(self.r, "undescribed", description=" "),
             lambda: tickets.add_ticket(self.r, "   ", actor="u"),
             lambda: tickets.add_ticket(self.r, "ok", actor="bad id"),
             lambda: tickets.add_ticket(self.r, "ok", actor="u", status="invalid"),
@@ -356,14 +362,36 @@ class TestTickets(unittest.TestCase):
         self.assertEqual(len({m["id"] for m in msgs}), 20)
         self.assertEqual(len(tickets.get_chat(self.r, chat["id"])["messages"]), 20)
 
+    def test_merge_plan_groups(self):
+        self.assertEqual(tickets.merge_plan_groups(self.r), 0)
+        same = tickets.add_group(self.r, "Performance", description="Speed")
+        p = store.key_prefix()
+        for gid, name, description in (("pg-1", "performance", "Memory"), ("pg-2", "Ideas", "")):
+            self.r.sadd(f"{p}:live:plan_groups", gid)
+            self.r.hset(f"{p}:live:plan_group:{gid}", mapping={"id": gid, "name": name, "description": description})
+        chats = [tickets.add_chat(self.r, gid, actor="u") for gid in ("pg-1", "pg-2", "none")]
+        for chat in chats[:2]:
+            self.r.hset(tickets.k_chat(chat["id"]), "group", chat["title"])
+
+        self.assertEqual(tickets.merge_plan_groups(self.r), 2)
+        groups = {g["name"]: g for g in tickets.list_groups(self.r)}
+        self.assertEqual(sorted(groups), ["Ideas", "Performance"])
+        self.assertEqual(groups["Performance"]["description"], "Speed\nMemory")
+        self.assertEqual(
+            [tickets.get_chat(self.r, c["id"])["group"] for c in chats], [same["id"], groups["Ideas"]["id"], ""],
+        )
+        self.assertEqual(list(self.r.scan_iter(f"{p}:live:plan_group*")), [])
+        version = self.r.get(tickets.k_version())
+        self.assertEqual(tickets.merge_plan_groups(self.r), 0)
+        self.assertEqual(self.r.get(tickets.k_version()), version)
+
     def test_archive_clear_and_gc_preserve_tickets_and_plans(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             old_state = os.environ.get("THEBEES_STATE_DIR")
             os.environ["THEBEES_STATE_DIR"] = tmpdir
             try:
-                g = tickets.add_group(self.r, "Keep", color="green")
-                pg = tickets.add_plan_group(self.r, "Keep Plans")
-                c = tickets.add_chat(self.r, "Important Plan", actor="alice", group=pg["id"])
+                g = tickets.add_group(self.r, "Keep", color="green", description="Kept")
+                c = tickets.add_chat(self.r, "Important Plan", actor="alice", group=g["id"])
                 tickets.say(self.r, c["id"], "Don't lose me", actor="alice")
                 t = tickets.add_ticket(self.r, "Important Ticket", actor="alice", group=g["id"], chat=c["id"], room="live")
                 tickets.comment_ticket(self.r, t["id"], "Keep comment", actor="alice")
@@ -401,7 +429,6 @@ class TestTickets(unittest.TestCase):
                 self.assertEqual(len(tickets.get_ticket(self.r, t["id"])["activity"]), 2)
                 self.assertEqual(tickets.get_chat(self.r, c["id"])["messages"][0]["body"], "Don't lose me")
                 self.assertEqual(tickets.list_groups(self.r)[0]["id"], g["id"])
-                self.assertEqual(tickets.list_plan_groups(self.r)[0]["id"], pg["id"])
                 self.assertTrue(tickets.get_settings(self.r)["tracker_enabled"])
             finally:
                 if old_state is None:
@@ -455,7 +482,7 @@ class TestTicketsRealRedis(unittest.TestCase):
             os.environ["THEBEES_KEY_PREFIX"] = self._old_prefix
 
     def test_real_redis_lua_crud_and_move_rebalance(self):
-        g = tickets.add_group(self.r, "Core", color="blue", actor="alice")
+        g = tickets.add_group(self.r, "Core", color="blue", description="Engine", actor="alice")
         c = tickets.add_chat(self.r, "Plan", actor="alice")
         a = tickets.add_ticket(self.r, "A", actor="alice", group=g["id"], chat=c["id"], status="todo")
         b = tickets.add_ticket(self.r, "B", actor="alice", status="todo")

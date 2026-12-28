@@ -1499,7 +1499,7 @@ def _chat_row(c):
 
 def _print_chat_detail(c):
     tl = store.terminal_line
-    for key in ("id", "title", "status", "group", "summary", "created_by", "created_at", "updated_at"):
+    for key in ("id", "title", "status", "group", "room", "summary", "created_by", "created_at", "updated_at"):
         val = c.get(key, "")
         if val != "" or key in ("id", "title", "status"):
             print(f"{key}: {tl(val)}")
@@ -1525,17 +1525,47 @@ def _check_live_worker(args, action, *, refuses=(), check_actor=False):
     return None
 
 
+def _group_row(g):
+    tl = store.terminal_line
+    counts = f"{g['ticket_count']}tkt  {g['chat_count']}chat"
+    row = "  ".join([tl(g["id"]), tl(g["color"]), counts, tl(g["name"])])
+    return f"{row}: {tl(g['description'])}" if g["description"] else row
+
+
+def _group_action(tickets, r, args, action):
+    """`thebees ticket` and `thebees plan` share one set of groups, so either can manage them."""
+    if action == "groups":
+        rows = tickets.list_groups(r)
+        print(json.dumps(rows, ensure_ascii=False) if args.json else "\n".join(map(_group_row, rows)))
+    elif action in ("group-add", "group-set"):
+        if action == "group-add":
+            g = tickets.add_group(r, args.name, color=args.color, description=args.description)
+        else:
+            names = ("name", "color", "description")
+            fields = {k: getattr(args, k) for k in names if getattr(args, k) is not None}
+            g = tickets.update_group(r, args.gid, **fields)
+        print(json.dumps(g, ensure_ascii=False) if args.json else _group_row(g))
+    elif action == "group-rm":
+        res = tickets.delete_group(r, args.gid, move_to=args.move_to)
+        done = f"deleted {store.terminal_line(res['id'])} (moved {res['moved']})"
+        print(json.dumps(res, ensure_ascii=False) if args.json else done)
+    else:
+        return None
+    return 0
+
+
 def cmd_ticket(r, args):
     tickets = _lazy("tickets")
     action = args.ticket_action
     if (err := _check_live_worker(
         args, action,
-        refuses=("rm", "group-rm"),
+        refuses=("rm", "group-set", "group-rm"),
         check_actor=action in ("add", "set", "move", "comment", "rm"),
     )) is not None:
         return err
     tl = store.terminal_line
     try:
+        tickets.merge_plan_groups(r)
         if action == "list":
             rows = tickets.list_tickets(
                 r, status=args.status, group=args.group,
@@ -1606,25 +1636,8 @@ def cmd_ticket(r, args):
             res = tickets.delete_ticket(r, args.id, actor=args.as_agent)
             print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])}")
             return 0
-        if action == "groups":
-            rows = tickets.list_groups(r)
-            if args.json:
-                print(json.dumps(rows, ensure_ascii=False))
-            else:
-                for g in rows:
-                    print(f"{tl(g['id'])}  {tl(g['color'])}  {g['ticket_count']}  {tl(g['name'])}")
-            return 0
-        if action == "group-add":
-            g = tickets.add_group(r, args.name, color=args.color, description=args.description)
-            if args.json:
-                print(json.dumps(g, ensure_ascii=False))
-            else:
-                print(f"{tl(g['id'])}  {tl(g['color'])}  {tl(g['name'])}")
-            return 0
-        if action == "group-rm":
-            res = tickets.delete_group(r, args.gid, move_to=args.move_to)
-            print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])} (moved {res['moved']})")
-            return 0
+        if (code := _group_action(tickets, r, args, action)) is not None:
+            return code
     except ValueError as exc:
         print(f"thebees ticket {action}: {exc}", file=sys.stderr)
         return 2
@@ -1640,14 +1653,15 @@ def cmd_plan(r, args):
     action = args.plan_action
     if (err := _check_live_worker(
         args, action,
-        refuses=("rm", "group-rm"),
+        refuses=("rm", "group-set", "group-rm"),
         check_actor=action in ("add", "say", "set"),
     )) is not None:
         return err
     tl = store.terminal_line
     try:
+        tickets.merge_plan_groups(r)
         if action == "list":
-            rows = tickets.list_chats(r, group=args.group)
+            rows = tickets.list_chats(r, group=args.group, room=args.plan_room)
             if args.json:
                 print(json.dumps(rows, ensure_ascii=False))
             else:
@@ -1662,7 +1676,9 @@ def cmd_plan(r, args):
                 _print_chat_detail(c)
             return 0
         if action == "add":
-            c = tickets.add_chat(r, args.title, actor=args.as_agent, group=args.group, summary=args.summary)
+            c = tickets.add_chat(
+                r, args.title, actor=args.as_agent, group=args.group, room=args.plan_room, summary=args.summary,
+            )
             print(json.dumps(c, ensure_ascii=False) if args.json else _chat_row(c))
             return 0
         if action == "say":
@@ -1679,30 +1695,14 @@ def cmd_plan(r, args):
                     ("summary", args.summary),
                     ("status", args.status),
                     ("group", args.group),
+                    ("room", args.plan_room),
                 ) if v is not None
             }
             c = tickets.update_chat(r, args.id, actor=args.as_agent, **fields)
             print(json.dumps(c, ensure_ascii=False) if args.json else _chat_row(c))
             return 0
-        if action == "groups":
-            rows = tickets.list_plan_groups(r)
-            if args.json:
-                print(json.dumps(rows, ensure_ascii=False))
-            else:
-                for g in rows:
-                    print(f"{tl(g['id'])}  {g['chat_count']}  {tl(g['name'])}")
-            return 0
-        if action == "group-add":
-            g = tickets.add_plan_group(r, args.name, description=args.description)
-            if args.json:
-                print(json.dumps(g, ensure_ascii=False))
-            else:
-                print(f"{tl(g['id'])}  {tl(g['name'])}")
-            return 0
-        if action == "group-rm":
-            res = tickets.delete_plan_group(r, args.gid, move_to=args.move_to)
-            print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])} (moved {res['moved']})")
-            return 0
+        if (code := _group_action(tickets, r, args, action)) is not None:
+            return code
         if action == "rm":
             res = tickets.delete_chat(r, args.id)
             print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])} (unlinked {res['unlinked']})")
@@ -2023,6 +2023,22 @@ def build_parser():
     tkt = commands.add_parser("ticket", parents=[shared], help="manage tickets and ticket groups (no room needed)", allow_abbrev=False)
     tkt_sub = tkt.add_subparsers(dest="ticket_action", required=True)
 
+    def _add_group_parsers(sub):
+        about = "what belongs in the group, so agents can tell which tickets fit"
+        sub.add_parser("groups", parents=[shared], allow_abbrev=False)
+        p = sub.add_parser("group-add", parents=[shared], allow_abbrev=False)
+        p.add_argument("name")
+        p.add_argument("--color", default="slate")
+        p.add_argument("--description", required=True, help=about)
+        p = sub.add_parser("group-set", parents=[shared], allow_abbrev=False)
+        p.add_argument("gid")
+        p.add_argument("--name", default=None)
+        p.add_argument("--color", default=None)
+        p.add_argument("--description", default=None, help=about)
+        p = sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
+        p.add_argument("gid")
+        p.add_argument("--move-to", dest="move_to", default=None)
+
     def _add_ticket_field_flags(p):
         p.add_argument("--description", default=None)
         p.add_argument("--group", default=None)
@@ -2064,25 +2080,20 @@ def build_parser():
     p = tkt_sub.add_parser("rm", parents=[shared], allow_abbrev=False)
     p.add_argument("id")
     p.add_argument("--as", dest="as_agent", required=True)
-    tkt_sub.add_parser("groups", parents=[shared], allow_abbrev=False)
-    p = tkt_sub.add_parser("group-add", parents=[shared], allow_abbrev=False)
-    p.add_argument("name")
-    p.add_argument("--color", default="slate")
-    p.add_argument("--description", default="")
-    p = tkt_sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
-    p.add_argument("gid")
-    p.add_argument("--move-to", dest="move_to", default=None)
+    _add_group_parsers(tkt_sub)
 
-    pln = commands.add_parser("plan", parents=[shared], help="manage planning chats and plan groups (no room needed)", allow_abbrev=False)
+    pln = commands.add_parser("plan", parents=[shared], help="manage planning chats and the groups shared with tickets (no room needed)", allow_abbrev=False)
     pln_sub = pln.add_subparsers(dest="plan_action", required=True)
     p = pln_sub.add_parser("list", parents=[shared], allow_abbrev=False)
     p.add_argument("--group", default=None)
+    p.add_argument("--room", dest="plan_room", default=None)
     p = pln_sub.add_parser("show", parents=[shared], allow_abbrev=False)
     p.add_argument("id")
     p = pln_sub.add_parser("add", parents=[shared], allow_abbrev=False)
     p.add_argument("title")
     p.add_argument("--as", dest="as_agent", required=True)
     p.add_argument("--group", default="")
+    p.add_argument("--room", dest="plan_room", default="")
     p.add_argument("--summary", default="")
     p = pln_sub.add_parser("say", parents=[shared], allow_abbrev=False)
     p.add_argument("id")
@@ -2095,13 +2106,8 @@ def build_parser():
     p.add_argument("--summary", default=None)
     p.add_argument("--status", default=None)
     p.add_argument("--group", default=None)
-    pln_sub.add_parser("groups", parents=[shared], allow_abbrev=False)
-    p = pln_sub.add_parser("group-add", parents=[shared], allow_abbrev=False)
-    p.add_argument("name")
-    p.add_argument("--description", default="")
-    p = pln_sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
-    p.add_argument("gid")
-    p.add_argument("--move-to", dest="move_to", default=None)
+    p.add_argument("--room", dest="plan_room", default=None)
+    _add_group_parsers(pln_sub)
     p = pln_sub.add_parser("rm", parents=[shared], allow_abbrev=False)
     p.add_argument("id")
     options = command("rates", "list model prices per token, lowest first (no Redis needed)")
