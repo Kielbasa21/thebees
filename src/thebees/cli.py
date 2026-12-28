@@ -24,6 +24,7 @@ _LAZY_SUBMODULES = {
     "ratings": "thebees.ratings",
     "session_model": "thebees.session_model",
     "thebees_config": "thebees.config",
+    "tickets": "thebees.tickets",
 }
 
 
@@ -1446,6 +1447,274 @@ def cmd_rates(args):
     return 0
 
 
+def _read_cli_text(value):
+    if value == "-":
+        return sys.stdin.read()
+    return value
+
+
+def _ticket_row(t):
+    tl = store.terminal_line
+    parts = [tl(t["id"]), tl(t["status"]), tl(t["priority"])]
+    if t.get("group"):
+        parts.append(f"[{tl(t['group'])}]")
+    if t.get("assignee"):
+        parts.append(f"@{tl(t['assignee'])}")
+    parts.append(tl(t["title"]))
+    return "  ".join(parts)
+
+
+def _print_ticket_detail(t):
+    tl = store.terminal_line
+    for key in (
+        "id", "title", "status", "priority", "group", "assignee", "room", "chat",
+        "goal", "outcome", "description", "created_by", "created_at", "updated_at",
+    ):
+        val = t.get(key, "")
+        if val != "" or key in ("id", "title", "status", "priority"):
+            print(f"{key}: {tl(val)}")
+    print(f"rank: {t['rank']:g}")
+    activity = t.get("activity") or []
+    if activity:
+        print("activity:")
+        for a in activity:
+            if a.get("kind") == "comment":
+                print(f"  {tl(a['at'])}  {tl(a['actor'])}  comment: {tl(a['text'])}")
+            elif a.get("kind") == "changed":
+                print(f"  {tl(a['at'])}  {tl(a['actor'])}  {tl(a['field'])}: {tl(a['old'])} -> {tl(a['new'])}")
+            else:
+                print(f"  {tl(a['at'])}  {tl(a['actor'])}  {tl(a.get('kind', ''))}")
+
+
+def _chat_row(c):
+    tl = store.terminal_line
+    parts = [tl(c["id"]), tl(c["status"])]
+    if c.get("group"):
+        parts.append(f"[{tl(c['group'])}]")
+    parts.append(f"{c.get('message_count', 0)}msg")
+    parts.append(f"{len(c.get('tickets') or [])}tkt")
+    parts.append(tl(c["title"]))
+    return "  ".join(parts)
+
+
+def _print_chat_detail(c):
+    tl = store.terminal_line
+    for key in ("id", "title", "status", "group", "summary", "created_by", "created_at", "updated_at"):
+        val = c.get(key, "")
+        if val != "" or key in ("id", "title", "status"):
+            print(f"{key}: {tl(val)}")
+    if c.get("tickets"):
+        print("tickets: " + ", ".join(tl(tid) for tid in c["tickets"]))
+    messages = c.get("messages") or []
+    if messages:
+        print("messages:")
+        for m in messages:
+            print(f"  {tl(m['id'])}  {tl(m['at'])}  {tl(m['author'])}: {tl(m['body'])}")
+
+
+def _check_live_worker(args, action, *, refuses=(), check_actor=False):
+    worker_agent = args.worker_agent
+    if not worker_agent:
+        return None
+    if action in refuses:
+        print(f"thebees {args.cmd} {action}: refused inside a worker (THEBEES_AGENT={worker_agent})", file=sys.stderr)
+        return 2
+    if check_actor and getattr(args, "as_agent", None) != worker_agent:
+        print(f"thebees {args.cmd} {action}: worker identity must match THEBEES_AGENT", file=sys.stderr)
+        return 2
+    return None
+
+
+def cmd_ticket(r, args):
+    tickets = _lazy("tickets")
+    action = args.ticket_action
+    if (err := _check_live_worker(
+        args, action,
+        refuses=("rm", "group-rm"),
+        check_actor=action in ("add", "set", "move", "comment", "rm"),
+    )) is not None:
+        return err
+    tl = store.terminal_line
+    try:
+        if action == "list":
+            rows = tickets.list_tickets(
+                r, status=args.status, group=args.group,
+                room=args.ticket_room, chat=args.chat, assignee=args.assignee,
+            )
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False))
+            else:
+                for t in rows:
+                    print(_ticket_row(t))
+            return 0
+        if action == "show":
+            t = tickets.get_ticket(r, args.id)
+            if args.json:
+                print(json.dumps(t, ensure_ascii=False))
+            else:
+                _print_ticket_detail(t)
+            return 0
+        if action == "add":
+            fields = {
+                k: v for k, v in (
+                    ("description", args.description),
+                    ("group", args.group),
+                    ("status", args.status),
+                    ("priority", args.priority),
+                    ("assignee", args.assignee),
+                    ("room", args.ticket_room),
+                    ("chat", args.chat),
+                    ("goal", args.goal),
+                    ("outcome", args.outcome),
+                ) if v is not None
+            }
+            t = tickets.add_ticket(r, args.title, actor=args.as_agent, **fields)
+            print(json.dumps(t, ensure_ascii=False) if args.json else _ticket_row(t))
+            return 0
+        if action == "set":
+            fields = {
+                k: v for k, v in (
+                    ("title", args.title),
+                    ("description", args.description),
+                    ("group", args.group),
+                    ("status", args.status),
+                    ("priority", args.priority),
+                    ("assignee", args.assignee),
+                    ("room", args.ticket_room),
+                    ("chat", args.chat),
+                    ("goal", args.goal),
+                    ("outcome", args.outcome),
+                ) if v is not None
+            }
+            t = tickets.update_ticket(r, args.id, actor=args.as_agent, **fields)
+            print(json.dumps(t, ensure_ascii=False) if args.json else _ticket_row(t))
+            return 0
+        if action == "move":
+            t = tickets.move_ticket(
+                r, args.id, args.status, actor=args.as_agent, before=args.before, after=args.after,
+            )
+            print(json.dumps(t, ensure_ascii=False) if args.json else _ticket_row(t))
+            return 0
+        if action == "comment":
+            entry = tickets.comment_ticket(r, args.id, _read_cli_text(args.text), actor=args.as_agent)
+            if args.json:
+                print(json.dumps(entry, ensure_ascii=False))
+            else:
+                print(f"{tl(args.id)}  {tl(entry['at'])}  {tl(entry['actor'])}: {tl(entry['text'])}")
+            return 0
+        if action == "rm":
+            res = tickets.delete_ticket(r, args.id, actor=args.as_agent)
+            print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])}")
+            return 0
+        if action == "groups":
+            rows = tickets.list_groups(r)
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False))
+            else:
+                for g in rows:
+                    print(f"{tl(g['id'])}  {tl(g['color'])}  {g['ticket_count']}  {tl(g['name'])}")
+            return 0
+        if action == "group-add":
+            g = tickets.add_group(r, args.name, color=args.color, description=args.description)
+            if args.json:
+                print(json.dumps(g, ensure_ascii=False))
+            else:
+                print(f"{tl(g['id'])}  {tl(g['color'])}  {tl(g['name'])}")
+            return 0
+        if action == "group-rm":
+            res = tickets.delete_group(r, args.gid, move_to=args.move_to)
+            print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])} (moved {res['moved']})")
+            return 0
+    except ValueError as exc:
+        print(f"thebees ticket {action}: {exc}", file=sys.stderr)
+        return 2
+    except KeyError as exc:
+        print(f"thebees ticket {action}: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
+def cmd_plan(r, args):
+    tickets = _lazy("tickets")
+    action = args.plan_action
+    if (err := _check_live_worker(
+        args, action,
+        refuses=("rm", "group-rm"),
+        check_actor=action in ("add", "say", "set"),
+    )) is not None:
+        return err
+    tl = store.terminal_line
+    try:
+        if action == "list":
+            rows = tickets.list_chats(r, group=args.group)
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False))
+            else:
+                for c in rows:
+                    print(_chat_row(c))
+            return 0
+        if action == "show":
+            c = tickets.get_chat(r, args.id)
+            if args.json:
+                print(json.dumps(c, ensure_ascii=False))
+            else:
+                _print_chat_detail(c)
+            return 0
+        if action == "add":
+            c = tickets.add_chat(r, args.title, actor=args.as_agent, group=args.group, summary=args.summary)
+            print(json.dumps(c, ensure_ascii=False) if args.json else _chat_row(c))
+            return 0
+        if action == "say":
+            msg = tickets.say(r, args.id, _read_cli_text(args.text), actor=args.as_agent)
+            if args.json:
+                print(json.dumps(msg, ensure_ascii=False))
+            else:
+                print(f"{tl(msg['id'])}  {tl(msg['at'])}  {tl(msg['author'])}: {tl(msg['body'])}")
+            return 0
+        if action == "set":
+            fields = {
+                k: v for k, v in (
+                    ("title", args.title),
+                    ("summary", args.summary),
+                    ("status", args.status),
+                    ("group", args.group),
+                ) if v is not None
+            }
+            c = tickets.update_chat(r, args.id, actor=args.as_agent, **fields)
+            print(json.dumps(c, ensure_ascii=False) if args.json else _chat_row(c))
+            return 0
+        if action == "groups":
+            rows = tickets.list_plan_groups(r)
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False))
+            else:
+                for g in rows:
+                    print(f"{tl(g['id'])}  {g['chat_count']}  {tl(g['name'])}")
+            return 0
+        if action == "group-add":
+            g = tickets.add_plan_group(r, args.name, description=args.description)
+            if args.json:
+                print(json.dumps(g, ensure_ascii=False))
+            else:
+                print(f"{tl(g['id'])}  {tl(g['name'])}")
+            return 0
+        if action == "group-rm":
+            res = tickets.delete_plan_group(r, args.gid, move_to=args.move_to)
+            print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])} (moved {res['moved']})")
+            return 0
+        if action == "rm":
+            res = tickets.delete_chat(r, args.id)
+            print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {tl(res['id'])} (unlinked {res['unlinked']})")
+            return 0
+    except ValueError as exc:
+        print(f"thebees plan {action}: {exc}", file=sys.stderr)
+        return 2
+    except KeyError as exc:
+        print(f"thebees plan {action}: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
 # ---- argparse --------------------------------------------------------------
 
 def build_parser():
@@ -1742,6 +2011,97 @@ def build_parser():
     options.add_argument("--port", type=int, default=8766, help="bind port (default: 8766; falls back if busy)")
     options.add_argument("--demo", action="store_true", help="start on an interactive 3-room demo floor")
     options.add_argument("--no-open", action="store_true", help="print the URL without opening a browser tab")
+    options = command("live", "install, uninstall, or launch the optional local live web page addon")
+    options.add_argument("live_action", nargs="?", choices=("install", "uninstall"), default=None,
+                         help="install or uninstall the optional live addon (omit to install if needed and launch)")
+    options.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    options.add_argument("--port", type=int, default=8765, help="bind port (default: 8765; falls back if busy)")
+    options.add_argument("--no-open", action="store_true", help="print the URL without opening a browser tab")
+
+    tkt = commands.add_parser("ticket", parents=[shared], help="manage tickets and ticket groups (no room needed)", allow_abbrev=False)
+    tkt_sub = tkt.add_subparsers(dest="ticket_action", required=True)
+
+    def _add_ticket_field_flags(p):
+        p.add_argument("--description", default=None)
+        p.add_argument("--group", default=None)
+        p.add_argument("--status", default=None)
+        p.add_argument("--priority", default=None)
+        p.add_argument("--assignee", default=None)
+        p.add_argument("--room", dest="ticket_room", default=None)
+        p.add_argument("--chat", default=None)
+        p.add_argument("--goal", default=None)
+        p.add_argument("--outcome", default=None)
+
+    p = tkt_sub.add_parser("list", parents=[shared], allow_abbrev=False)
+    p.add_argument("--status", default=None)
+    p.add_argument("--group", default=None)
+    p.add_argument("--room", dest="ticket_room", default=None)
+    p.add_argument("--chat", default=None)
+    p.add_argument("--assignee", default=None)
+    p = tkt_sub.add_parser("show", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p = tkt_sub.add_parser("add", parents=[shared], allow_abbrev=False)
+    p.add_argument("title")
+    p.add_argument("--as", dest="as_agent", required=True)
+    _add_ticket_field_flags(p)
+    p = tkt_sub.add_parser("set", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p.add_argument("--title", default=None)
+    _add_ticket_field_flags(p)
+    p = tkt_sub.add_parser("move", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p.add_argument("status")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p.add_argument("--before", default=None)
+    p.add_argument("--after", default=None)
+    p = tkt_sub.add_parser("comment", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p.add_argument("text")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p = tkt_sub.add_parser("rm", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p.add_argument("--as", dest="as_agent", required=True)
+    tkt_sub.add_parser("groups", parents=[shared], allow_abbrev=False)
+    p = tkt_sub.add_parser("group-add", parents=[shared], allow_abbrev=False)
+    p.add_argument("name")
+    p.add_argument("--color", default="slate")
+    p.add_argument("--description", default="")
+    p = tkt_sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
+    p.add_argument("gid")
+    p.add_argument("--move-to", dest="move_to", default=None)
+
+    pln = commands.add_parser("plan", parents=[shared], help="manage planning chats and plan groups (no room needed)", allow_abbrev=False)
+    pln_sub = pln.add_subparsers(dest="plan_action", required=True)
+    p = pln_sub.add_parser("list", parents=[shared], allow_abbrev=False)
+    p.add_argument("--group", default=None)
+    p = pln_sub.add_parser("show", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p = pln_sub.add_parser("add", parents=[shared], allow_abbrev=False)
+    p.add_argument("title")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p.add_argument("--group", default="")
+    p.add_argument("--summary", default="")
+    p = pln_sub.add_parser("say", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p.add_argument("text")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p = pln_sub.add_parser("set", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p.add_argument("--title", default=None)
+    p.add_argument("--summary", default=None)
+    p.add_argument("--status", default=None)
+    p.add_argument("--group", default=None)
+    pln_sub.add_parser("groups", parents=[shared], allow_abbrev=False)
+    p = pln_sub.add_parser("group-add", parents=[shared], allow_abbrev=False)
+    p.add_argument("name")
+    p.add_argument("--description", default="")
+    p = pln_sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
+    p.add_argument("gid")
+    p.add_argument("--move-to", dest="move_to", default=None)
+    p = pln_sub.add_parser("rm", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
     options = command("rates", "list model prices per token, lowest first (no Redis needed)")
     options.add_argument("--role", help="only models in this role's band")
     options = command("ratings", "fetch benchmark ratings into your private ratings file (no Redis needed)")
@@ -1804,6 +2164,8 @@ DISPATCH = {
     "goal": cmd_goal,
     "ultra": cmd_ultra,
     "roster": cmd_roster,
+    "ticket": cmd_ticket,
+    "plan": cmd_plan,
     "local": lambda r, args: _lazy("local").cmd_local(r, args),
 }
 
@@ -1838,7 +2200,7 @@ split_tee_command = split_tail_command
 def _uses_room(args):
     if args.cmd in (
         "doctor", "gc", "init", "selfupdate", "self-update", "rates", "ratings",
-        "rooms", "board", "view", "office", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
+        "rooms", "board", "view", "office", "live", "ticket", "plan", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
     ):
         return False
     if args.cmd == "panel" and getattr(args, "panel_action", None) == "check":
@@ -1930,7 +2292,7 @@ def main(argv=None):
     if error := _worker_scope_error(args):
         print(f"thebees {args.cmd}: {error}", file=sys.stderr)
         return 2
-    if args.cmd in ("stop", "done", "office"):
+    if args.cmd in ("stop", "done", "office", "live"):
         from thebees import spawn
         if (refused := spawn.refuse_if_worker(args.cmd)) is not None:
             return refused
@@ -1997,6 +2359,9 @@ def main(argv=None):
     if args.cmd == "office":
         from thebees import office_addon
         return office_addon.run_office_command(args)
+    if args.cmd == "live":
+        from thebees import live_addon
+        return live_addon.run_live_command(args)
 
     try:
         r = store.connect(args.url)

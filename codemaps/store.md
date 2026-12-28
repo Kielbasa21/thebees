@@ -18,6 +18,7 @@ Source: `src/thebees/store.py` (with `src/thebees/wakeups.py` for wake modeling)
 | `store.py::k_moved(room)` | String (TTL) | Redirect pointer set by `roll_room` (`old -> new`) |
 | `store.py::k_spawn_lock(room)` / `k_pool_lock(pool)` | Lock | Distributed spawn & local-pool slot serialization |
 | `store.py::archive_*` | Parallel keys | Archived copies under `archive_prefix` keyed by `<room>:<epoch-ms>` (`ARCHIVE_ID_RE`) |
+| `tickets.py::k_*` | `<prefix>:live:*` | Global tickets, groups, plan groups, chats, messages, capped activity (200), version counter, and live settings; disjoint from room/archive/clear/gc keys |
 
 ## Member Privacy & State Constants
 
