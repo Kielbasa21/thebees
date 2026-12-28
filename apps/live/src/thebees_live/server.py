@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import mimetypes
 import secrets
 import signal
 import sys
@@ -33,12 +32,17 @@ SEND_KINDS = ("msg", "question", "fyi")
 TICKET_FIELDS = (
     "title", "description", "group", "status", "priority", "assignee", "room", "chat", "goal", "outcome",
 )
-
-mimetypes.add_type("text/javascript", ".js")
-mimetypes.add_type("text/javascript", ".mjs")
-mimetypes.add_type("text/css", ".css")
-mimetypes.add_type("image/svg+xml", ".svg")
-
+# Not the mimetypes registry: it is process-wide, and other modules change it.
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
 
 def _check(args: dict, *names: str) -> dict:
     unknown = sorted(set(args) - set(names))
@@ -399,9 +403,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if target == root / "index.html":
             body = body.replace(b"__LIVE_CSRF_TOKEN__", self.runtime.token.encode())
-        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        if content_type.startswith("text/"):
-            content_type += "; charset=utf-8"
+        content_type = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
         self._send(200, body, content_type)
 
     def _events(self) -> None:
