@@ -93,6 +93,16 @@ thebees ticket add "Load a saved game" --as <id> --room <room> --depends-on BEE-
 thebees ticket list --room <room> --ordered
 ```
 
+In a planning chat (`thebees plan say`), never draw a table, graph or diagram as text. Always add it as a visual to the
+chat's group and room, then name it in the chat. `--bar`, `--line` and `--diagram` make graphs:
+
+```bash
+thebees plan art-add "Ways to save" --as <id> --group g-2 --room <room> --caption "what it shows" --table - <<'EOF'
+Option,Cost,Notes
+Autosave,Low,Every five minutes
+EOF
+```
+
 When `THEBEES_AGENT` is set, `--as` must match that agent, and destructive verbs (`rm`, `group-rm`) are refused.
 
 ## Run long commands as jobs

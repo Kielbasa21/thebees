@@ -211,8 +211,11 @@ class Runtime:
         return {"group": tickets.update_group(r, _text(args, "id"), **{k: v for k, v in args.items() if k != "id"})}
 
     def _do_group_delete(self, r, args):
-        _check(args, "id", "move_to")
-        return tickets.delete_group(r, _text(args, "id"), move_to=args.get("move_to"))
+        _check(args, "id", "move_to", "contents")
+        contents = args.get("contents", False)
+        if not isinstance(contents, bool):
+            raise ValueError("contents must be true or false")
+        return tickets.delete_group(r, _text(args, "id"), move_to=args.get("move_to"), contents=contents)
 
     def _do_ticket_add(self, r, args):
         _check(args, *TICKET_FIELDS)

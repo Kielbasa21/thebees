@@ -183,7 +183,21 @@ function editor(type, item = {}, defaults = {}) {
     }, comment))
     activity.update()
   }
-  body.append(remove)
+  const removal = row(remove)
+  if (isGroup) {
+    const inside = () => {
+      const ids = family(id)
+      const count = items => items.filter(item => ids.has(item.group)).length
+      return [[ids.size - 1, 'subgroup'], [count(state.tickets), 'ticket'], [count(state.chats), 'chat'], [count(state.artifacts), 'visual']]
+        .filter(([n]) => n).map(([n, word]) => amount(n, word)).join(', ')
+    }
+    if (inside()) removal.append(button('Delete group and contents', async () => {
+      const prompt = 'Delete ' + item.name + ' and everything in it' + (inside() && ': ' + inside()) +
+        '? This includes items that the filters hide, and cannot be undone.'
+      if (confirm(prompt) && await act('group_delete', { id, contents: true }) && body.isConnected) closePanel()
+    }, 'danger'))
+  }
+  body.append(removal)
 }
 
 function assistant(name) {
@@ -496,7 +510,7 @@ function groupView(id) {
     return { room: onlyRoom() || (rooms.size === 1 ? [...rooms][0] : ''), group: id }
   }
   const actions = [button('+ Picture', () => visualEditor(true, {}, defaults())),
-    button('+ Graph', () => visualEditor(false, {}, defaults())),
+    button('+ Graph or table', () => visualEditor(false, {}, defaults())),
     ...id ? [button('+ Subgroup', () => editor('group', {}, { parent: id, color: findGroup(id).color }))] : [],
     button('+ Chat', () => editor('chat', {}, defaults())),
     button('+ Ticket', () => editor('ticket', {}, { ...defaults(), priority: 'medium' }), 'primary')]

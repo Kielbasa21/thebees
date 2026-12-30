@@ -26,9 +26,13 @@ that only chats have, open and planned. Chats that are done go with Done.
 A group can hold subgroups, to any depth. Choosing a group on the board shows the tickets of its subgroups too, and
 the counts include them. The arrow beside a group folds its subgroups away.
 
+Deleting a group moves what is inside to the group above. Delete group and contents deletes its subgroups and all their
+tickets, chats and visuals too, after a question that counts them. It cannot be undone.
+
 In Planning a group can also hold visuals: a picture (PNG, JPEG, GIF or WebP, up to 4 MB, chosen or pasted), a bar or
-line graph from pasted CSV or spreadsheet cells, or a diagram from lines such as `Plan -> Build: label`. Agents add
-them with `thebees plan art-add`. Pictures are stored in Redis, so they take up its memory.
+line graph from pasted CSV or spreadsheet cells, a diagram from lines such as `Plan -> Build: label`, or a table of any
+text. Agents add them with `thebees plan art-add`, and are told to do so instead of drawing one as text in a chat.
+Pictures are stored in Redis, so they take up its memory.
 
 Each ticket names the room it comes from and the tickets it waits for. Planning sorts tickets by step: those on step 1
 wait for nothing in the plan, and tickets on the same step do not wait for each other.

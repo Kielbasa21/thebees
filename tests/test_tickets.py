@@ -605,6 +605,34 @@ class TestHierarchy(FakeRedisCase):
         self.assertEqual({g["id"]: g["parent"] for g in tickets.list_groups(self.r)}, {top: "", low: top})
         self.assertEqual(artifacts.get_artifact(self.r, art["id"])["group"], top)
 
+    def test_deleting_a_group_with_its_contents(self):
+        top = self.group("Top")
+        middle = self.group("Middle", top)
+        low = self.group("Low", middle)
+        chat = tickets.add_chat(self.r, "C", actor="u", group=low, room="r")["id"]
+        tickets.say(self.r, chat, "hi", actor="u")
+        gone = [tickets.add_ticket(self.r, "T", actor="u", group=g, room="r")["id"] for g in (middle, low)]
+        kept = tickets.add_ticket(self.r, "K", actor="u", group=top, room="r")["id"]
+        stays = tickets.add_ticket(self.r, "S", actor="u", group=top, room="r", chat=chat, depends_on=[*gone, kept])["id"]
+        artifacts.add_picture(self.r, "P", PNG, actor="u", group=low)
+        art = artifacts.add_graph(self.r, "G", "diagram", "A", actor="u", group=top)["id"]
+        with self.assertRaises(ValueError):
+            tickets.delete_group(self.r, middle, move_to=top, contents=True)
+        with self.assertRaises(KeyError):
+            tickets.delete_group(self.r, "g-999", contents=True)
+        version = tickets.version(self.r)
+        self.assertEqual(tickets.delete_group(self.r, middle, contents=True), {
+            "id": middle, "moved": 0, "deleted": {"groups": 2, "tickets": 2, "chats": 1, "artifacts": 1}})
+        self.assertGreater(tickets.version(self.r), version)
+        self.assertEqual([g["id"] for g in tickets.list_groups(self.r)], [top])
+        self.assertEqual({t["id"] for t in tickets.list_tickets(self.r)}, {kept, stays})
+        self.assertEqual(tickets.list_chats(self.r), [])
+        self.assertEqual([a["id"] for a in artifacts.list_artifacts(self.r)], [art])
+        ticket = tickets.get_ticket(self.r, stays)
+        self.assertEqual((ticket["chat"], ticket["depends_on"]), ("", [kept]))
+        self.assertLessEqual({"chat", "depends_on"}, {a.get("field") for a in ticket["activity"]})
+        self.assertEqual([k for k in self.r.scan_iter("*") if ":messages:" in str(k) or ":picture:" in str(k)], [])
+
 
 class TestArtifacts(FakeRedisCase):
     def test_graphs(self):
@@ -629,6 +657,19 @@ class TestArtifacts(FakeRedisCase):
         artifacts.delete_artifact(self.r, art["id"])
         with self.assertRaises(KeyError):
             artifacts.delete_artifact(self.r, art["id"])
+
+    def test_tables(self):
+        want = {"head": ["Option", "Notes"], "rows": [["A", "x, y"], ["B | C", ""]]}
+        for data in ('Option,Notes\nA,"x, y"\nB | C\n', "Option\tNotes\nA\tx, y\nB | C\t",
+                     "| Option | Notes |\n|:---|---:|\n| A | x, y |\n| B \\| C | |"):
+            art = artifacts.add_graph(self.r, "T", "table", data, actor="u")
+            self.assertEqual(art["graph"], want, data)
+        with self.assertRaises(ValueError):
+            artifacts.update_artifact(self.r, art["id"], actor="u", kind="bar")
+        wide = ",".join("c" * (artifacts.MAX_COLUMNS + 1))
+        for data in ("A,B", "A\n1,2", ",\n1,2", f"{wide}\n1", "| A |\n|---|"):
+            with self.assertRaises(ValueError, msg=data):
+                artifacts.add_graph(self.r, "T", "table", data, actor="u")
 
     def test_bad_graph_data_is_refused(self):
         wide = ",".join(f"s{i}" for i in range(artifacts.MAX_SERIES + 1))

@@ -1,4 +1,4 @@
-"""Pictures and graphs kept in planning groups."""
+"""Pictures, graphs and tables kept in planning groups."""
 
 from __future__ import annotations
 
@@ -7,15 +7,17 @@ import binascii
 import csv
 import json
 import math
+import re
 
 from thebees import store
 from thebees import tickets as T
 
-GRAPH_KINDS = ("bar", "line", "diagram")
+GRAPH_KINDS = ("bar", "line", "diagram", "table")
 KINDS = ("picture", *GRAPH_KINDS)
 
 MAX_PICTURE_BYTES = 4 * 1024 * 1024
 MAX_SERIES = 8
+MAX_COLUMNS = 12
 MAX_ROWS = 200
 MAX_NODES = 60
 MAX_EDGES = 200
@@ -53,32 +55,55 @@ def _parse_number(text: str, where: str):
     return value
 
 
-def _parse_table(text: str) -> dict:
-    lines = [line for line in text.splitlines() if line.strip()]
-    if len(lines) < 2:
-        raise ValueError("graph data needs a line of headings and at least one line of values")
-    try:
-        head, *rows = csv.reader(lines, delimiter="\t" if "\t" in lines[0] else ",", skipinitialspace=True)
-    except csv.Error as e:
-        raise ValueError(f"graph data is not valid CSV: {e}") from e
-    names = [name.strip() for name in head[1:]]
-    if not names or not all(names):
-        raise ValueError("the first line must name the labels and then each series, such as: Month,Tickets")
-    if len(names) > MAX_SERIES:
-        raise ValueError(f"a graph can have at most {MAX_SERIES} series")
+def _cells(text: str) -> tuple[list[str], list[list[str]]]:
+    """The headings and the rows of CSV, tab-separated or Markdown table text, all rows as wide as the headings."""
+    lines = [line.strip("\r\n ") for line in text.splitlines() if line.strip()]
+    if lines and lines[0].startswith("|"):
+        table = [re.split(r"(?<!\\)\|", line.removeprefix("|").removesuffix("|")) for line in lines]
+        table = [[cell.replace("\\|", "|") for cell in row] for row in table]
+        if len(table) > 1 and all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in table[1]):
+            del table[1]
+    else:
+        try:
+            table = list(csv.reader(lines, delimiter="\t" if lines and "\t" in lines[0] else ",", skipinitialspace=True))
+        except csv.Error as e:
+            raise ValueError(f"data is not valid CSV: {e}") from e
+    if len(table) < 2:
+        raise ValueError("data needs a line of headings and at least one line of values")
+    head, *rows = [[cell.strip() for cell in row] for row in table]
     if len(rows) > MAX_ROWS:
-        raise ValueError(f"a graph can have at most {MAX_ROWS} lines of values")
-    labels, series = [], [{"name": name, "values": []} for name in names]
+        raise ValueError(f"data can have at most {MAX_ROWS} lines of values")
     for number, row in enumerate(rows, 1):
         if len(row) > len(head):
             raise ValueError(f"values line {number} has more columns than the headings")
         row += [""] * (len(head) - len(row))
-        labels.append(row[0].strip())
+    return head, rows
+
+
+def _parse_table(text: str) -> dict:
+    head, rows = _cells(text)
+    if not any(head):
+        raise ValueError("the first line must name the columns, such as: Option,Cost,Notes")
+    if len(head) > MAX_COLUMNS:
+        raise ValueError(f"a table can have at most {MAX_COLUMNS} columns")
+    return {"head": head, "rows": rows}
+
+
+def _parse_series(text: str) -> dict:
+    head, rows = _cells(text)
+    names = head[1:]
+    if not names or not all(names):
+        raise ValueError("the first line must name the labels and then each series, such as: Month,Tickets")
+    if len(names) > MAX_SERIES:
+        raise ValueError(f"a graph can have at most {MAX_SERIES} series")
+    labels, series = [], [{"name": name, "values": []} for name in names]
+    for number, row in enumerate(rows, 1):
+        labels.append(row[0])
         for one, cell in zip(series, row[1:]):
             one["values"].append(_parse_number(cell, f"values line {number}"))
     if all(value is None for one in series for value in one["values"]):
         raise ValueError("graph data has no numbers")
-    return {"heading": head[0].strip(), "labels": labels, "series": series}
+    return {"heading": head[0], "labels": labels, "series": series}
 
 
 def _parse_diagram(text: str) -> dict:
@@ -107,7 +132,7 @@ def _parse_diagram(text: str) -> dict:
 
 def parse_graph(kind: str, data: str) -> dict:
     T._check_text(data, "data", allow_empty=False)
-    return _parse_diagram(data) if kind == "diagram" else _parse_table(data)
+    return {"diagram": _parse_diagram, "table": _parse_table}.get(kind, _parse_series)(data)
 
 
 def _validate(fields: dict) -> dict:
@@ -242,7 +267,7 @@ def add_picture(r, title, picture: bytes | str, *, actor, group="", room="", cap
 
 
 def add_graph(r, title, kind, data, *, actor, group="", room="", caption="") -> dict:
-    """Add a graph from text: CSV for `bar` and `line`, lines such as `A -> B: label` for `diagram`."""
+    """Add a graph from text: CSV or a Markdown table for `bar`, `line` and `table`, lines such as `A -> B: label` for `diagram`."""
     T._check_choice(kind, GRAPH_KINDS, "kind")
     parse_graph(kind, data)
     payload = _validate(

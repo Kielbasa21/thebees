@@ -29,6 +29,10 @@ const artifacts = [
     nodes: ['Connection lost', 'Keep drafts', 'Try again', 'Read missed posts', 'Resume work', 'Tell the coordinator'],
     edges: [[0, 1], [0, 2], [2, 2, 'failed'], [2, 3, 'connected'], [1, 4], [3, 4], [2, 5, 'after 10 tries'], [4, 0]]
       .map(([from, to, label = '']) => ({ from, to, label })) } },
+  { title: 'Ways to resume', kind: 'table', caption: '', graph: { head: ['Option', 'Saves', 'Work', 'Notes'], rows: [
+    ['Replay the missed posts', '92%', '3 days', 'Needs BEE-2 first. Posts older than the cap are lost.'],
+    ['Restart the worker', '40%', '1 day', 'Simple, but the worker reads everything again.'],
+    ['Do nothing', '', '', 'People post the task again by hand.']] } },
   { title: 'Sketch of the new panel', kind: 'picture', caption: 'First idea.', src: 'dev/sketch.svg' },
   { title: 'Tries before success', kind: 'bar', group: 'g-6', caption: '', graph: table('Tries', ['1', '2', '3+'], ['Before', 20, 34, 61], ['After', 71, 18, 5]) }
 ].map((item, i) => ({ ...meta, group: 'g-0', room: 'runtime', data: '', ...item, id: 'art-' + (i + 1) }))
@@ -210,11 +214,22 @@ function mutate({ action, id, ...args }) {
       tickets.push({ ...meta, id: 'BEE-' + n, rank: n, room: '', chat: '', goal: '', description: '', outcome: '', depends_on: [], ...args })
       return
     default:
-      if (type === 'artifact' && fields.data) fields.graph = table('Label', ['Sample'], ['Value', 1])
+      if (type === 'artifact' && fields.data) fields.graph = (fields.kind || item?.kind) === 'table' ? { head: ['Label'], rows: [['Sample']] }
+        : table('Label', ['Sample'], ['Value', 1])
       if (fields.picture) fields.src = 'dev/sketch.svg'
       if (action.endsWith('_add')) {
         const prefix = { group: 'g-', chat: 'PLAN-', artifact: 'art-' }[type]
         items.push({ ...meta, id: prefix + n, ...args })
+      } else if (action === 'group_delete' && args.contents) {
+        const gone = new Set([id])
+        for (const g of groups) if (gone.has(g.parent)) gone.add(g.id)
+        const keep = (list, test) => list.splice(0, list.length, ...list.filter(test))
+        keep(groups, g => !gone.has(g.id))
+        for (const list of [tickets, chats, artifacts]) keep(list, item => !gone.has(item.group))
+        for (const t of tickets) {
+          t.depends_on = t.depends_on.filter(other => tickets.some(x => x.id === other))
+          if (!chats.some(c => c.id === t.chat)) t.chat = ''
+        }
       } else if (action.endsWith('_delete')) {
         items.splice(items.indexOf(item), 1)
         if (type === 'ticket') for (const t of tickets) t.depends_on = t.depends_on.filter(other => other !== id)

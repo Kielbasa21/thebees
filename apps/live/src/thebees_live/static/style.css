@@ -220,7 +220,10 @@ summary { cursor: pointer; color: var(--dim); width: fit-content }
 details .pane { max-height: 260px; margin-top: 6px }
 table { border-collapse: collapse; width: 100% }
 th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line) }
-.numbers :is(th, td):not(:first-child) { text-align: right; font-variant-numeric: tabular-nums }
+.text-table { max-height: 420px }
+.text-table :is(th, td) { vertical-align: top; min-width: 70px }
+.text-table tr:last-child td { border-bottom: 0 }
+.number, .numbers :is(th, td):not(:first-child) { text-align: right; font-variant-numeric: tabular-nums }
 .chat-area, .chat { min-height: 0 }
 .chat { grid-template-columns: 1fr clamp(250px,25vw,380px) }
 .chat aside { border-left: 1px solid var(--line) }

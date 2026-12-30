@@ -194,6 +194,12 @@ class HTTPTests(LiveCase):
         for path in (f"/api/picture?id={picture['id']}", f"/api/picture?id={graph['id']}"):
             self.assertEqual(self.request("GET", path)[0], 404)
         self.assertEqual(self.request("GET", "/api/picture")[0], 400)
+        for bad in ({"contents": "yes"}, {"contents": True, "move_to": ""}):
+            self.assertEqual(self.action("group_delete", id=top["id"], **bad)[0], 400, bad)
+        self.assertEqual(self.ok("group_delete", id=top["id"], contents=True)["deleted"],
+                         {"groups": 2, "tickets": 0, "chats": 0, "artifacts": 1})
+        state = self.state()
+        self.assertEqual((state["groups"], state["artifacts"]), ([], []))
 
     def test_ticket_and_group_actions(self):
         group = self.ok("group_add", name="Web", color="teal", description="Pages", actor="mallory")["group"]

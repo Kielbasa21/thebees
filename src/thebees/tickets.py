@@ -331,6 +331,79 @@ if changed then bump(p) end
 return {"ok", gid}
 """
 
+# Deletes the items in `gone` (kind -> ids), and clears what the tickets that stay said about them.
+# Returns how many of those tickets were linked to a deleted chat.
+_LUA_REMOVE = """
+local function remove(p, gone, now, cap)
+  local extra = {ticket = "activity", chat = "messages", artifact = "picture"}
+  local is_gone = {}
+  for kind, ids in pairs(gone) do
+    for _, id in ipairs(ids) do
+      is_gone[kind .. ":" .. id] = true
+      redis.call("DEL", p .. ":live:" .. kind .. ":" .. id)
+      if extra[kind] then redis.call("DEL", p .. ":live:" .. extra[kind] .. ":" .. id) end
+      redis.call("SREM", p .. ":live:" .. kind .. "s", id)
+    end
+  end
+  local unlinked = 0
+  for _, tid in ipairs(redis.call("SMEMBERS", p .. ":live:tickets")) do
+    local key = p .. ":live:ticket:" .. tid
+    local function change(field, old, new)
+      redis.call("HSET", key, field, new, "updated_at", now)
+      push_activity(p, tid, {at = now, actor = "system", kind = "changed", field = field, old = old, new = new, text = ""}, cap)
+    end
+    local chat = redis.call("HGET", key, "chat") or ""
+    if is_gone["chat:" .. chat] then
+      change("chat", chat, "")
+      unlinked = unlinked + 1
+    end
+    local old, kept = redis.call("HGET", key, "depends_on") or "", {}
+    for dep in each_id(old) do
+      if not is_gone["ticket:" .. dep] then kept[#kept + 1] = dep end
+    end
+    local new = table.concat(kept, ",")
+    if new ~= old then change("depends_on", old, new) end
+  end
+  return unlinked
+end
+"""
+
+# ARGV: p, gid, now, activity_cap. Deletes the group, its subgroups at any depth, and all that is in them.
+_LUA_DELETE_GROUP_CONTENTS = _LUA_PREAMBLE + _LUA_REMOVE + """
+local p, gid = ARGV[1], ARGV[2]
+if redis.call("EXISTS", p .. ":live:group:" .. gid) == 0 then
+  return {"not_found", "unknown group: " .. gid}
+end
+local children = {}
+for _, id in ipairs(redis.call("SMEMBERS", p .. ":live:groups")) do
+  local parent = redis.call("HGET", p .. ":live:group:" .. id, "parent") or ""
+  children[parent] = children[parent] or {}
+  table.insert(children[parent], id)
+end
+local gone, inside = {group = {gid}}, {[gid] = true}
+local at = 1
+while gone.group[at] do
+  for _, id in ipairs(children[gone.group[at]] or {}) do
+    if not inside[id] then
+      inside[id] = true
+      table.insert(gone.group, id)
+    end
+  end
+  at = at + 1
+end
+for _, kind in ipairs({"ticket", "chat", "artifact"}) do
+  gone[kind] = {}
+  for _, id in ipairs(redis.call("SMEMBERS", p .. ":live:" .. kind .. "s")) do
+    if inside[redis.call("HGET", p .. ":live:" .. kind .. ":" .. id, "group") or ""] then
+      table.insert(gone[kind], id)
+    end
+  end
+end
+remove(p, gone, ARGV[3], tonumber(ARGV[4]))
+bump(p)
+return {"ok", #gone.group, #gone.ticket, #gone.chat, #gone.artifact}
+"""
+
 # ARGV: p, gid, has_move_to (0/1), move_to, now, cap
 _LUA_DELETE_GROUP = _LUA_PREAMBLE + """
 local p, gid, has_move, move_to = ARGV[1], ARGV[2], ARGV[3] == "1", ARGV[4]
@@ -634,28 +707,12 @@ return {"ok", tid}
 """
 
 # ARGV: p, tid, now, cap
-_LUA_DELETE_TICKET = _LUA_PREAMBLE + """
+_LUA_DELETE_TICKET = _LUA_PREAMBLE + _LUA_REMOVE + """
 local p, tid = ARGV[1], ARGV[2]
-local key = p .. ":live:ticket:" .. tid
-if redis.call("EXISTS", key) == 0 then
+if redis.call("EXISTS", p .. ":live:ticket:" .. tid) == 0 then
   return {"not_found", "unknown ticket: " .. tid}
 end
-redis.call("DEL", key, p .. ":live:activity:" .. tid)
-redis.call("SREM", p .. ":live:tickets", tid)
-local now, cap = ARGV[3], tonumber(ARGV[4])
-for _, other in ipairs(redis.call("SMEMBERS", p .. ":live:tickets")) do
-  local other_key = p .. ":live:ticket:" .. other
-  local old = redis.call("HGET", other_key, "depends_on") or ""
-  local kept = {}
-  for dep in each_id(old) do
-    if dep ~= tid then kept[#kept + 1] = dep end
-  end
-  local new = table.concat(kept, ",")
-  if new ~= old then
-    redis.call("HSET", other_key, "depends_on", new, "updated_at", now)
-    push_activity(p, other, {at = now, actor = "system", kind = "changed", field = "depends_on", old = old, new = new, text = ""}, cap)
-  end
-end
+remove(p, {ticket = {tid}}, ARGV[3], tonumber(ARGV[4]))
 bump(p)
 return {"ok", tid}
 """
@@ -725,24 +782,12 @@ return {"ok", mid}
 """
 
 # ARGV: p, cid, now, cap
-_LUA_DELETE_CHAT = _LUA_PREAMBLE + """
-local p, cid, now, cap = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
-local key = p .. ":live:chat:" .. cid
-if redis.call("EXISTS", key) == 0 then
+_LUA_DELETE_CHAT = _LUA_PREAMBLE + _LUA_REMOVE + """
+local p, cid = ARGV[1], ARGV[2]
+if redis.call("EXISTS", p .. ":live:chat:" .. cid) == 0 then
   return {"not_found", "unknown chat: " .. cid}
 end
-local tids = redis.call("SMEMBERS", p .. ":live:tickets")
-local unlinked = 0
-for _, tid in ipairs(tids) do
-  local tkey = p .. ":live:ticket:" .. tid
-  if redis.call("HGET", tkey, "chat") == cid then
-    redis.call("HSET", tkey, "chat", "", "updated_at", now)
-    push_activity(p, tid, {at = now, actor = "system", kind = "changed", field = "chat", old = cid, new = "", text = ""}, cap)
-    unlinked = unlinked + 1
-  end
-end
-redis.call("DEL", key, p .. ":live:messages:" .. cid)
-redis.call("SREM", p .. ":live:chats", cid)
+local unlinked = remove(p, {chat = {cid}}, ARGV[3], tonumber(ARGV[4]))
 bump(p)
 return {"ok", tostring(unlinked)}
 """
@@ -968,8 +1013,16 @@ def update_group(r, gid, **f) -> dict:
     raise KeyError(f"unknown group: {clean_gid}")
 
 
-def delete_group(r, gid, *, move_to=None) -> dict:
+def delete_group(r, gid, *, move_to=None, contents=False) -> dict:
+    """Delete a group. What is inside moves to `move_to`, or with `contents` is deleted too, subgroups included."""
     clean_gid = _check_id(gid, "group id")
+    if contents:
+        if move_to is not None:
+            raise ValueError("the contents can be moved or deleted, not both")
+        res = r.eval(_LUA_DELETE_GROUP_CONTENTS, 0, store.key_prefix(), clean_gid, store.now_iso(), ACTIVITY_CAP)
+        _raise_lua_err(res)
+        return {"id": clean_gid, "moved": 0,
+                "deleted": dict(zip(("groups", "tickets", "chats", "artifacts"), map(int, res[1:])))}
     has_move = 0
     clean_move = ""
     if move_to is not None:
