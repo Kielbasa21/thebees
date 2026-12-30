@@ -5,13 +5,15 @@ import { chart } from './charts.js'
 import { linked } from './links.js'
 
 const MAX_PICTURE = 4 * 1024 * 1024
-const kinds = [['bar', 'Bar graph'], ['line', 'Line graph'], ['diagram', 'Diagram']]
+const kinds = [['bar', 'Bar graph'], ['line', 'Line graph'], ['diagram', 'Diagram'], ['table', 'Table']]
 const table = 'First line: a heading for the labels, then the name of each series. Then one line for each label. ' +
   'Cells pasted from a spreadsheet work too.'
 const help = {
   bar: [table, 'Week,Opened,Closed\nMay 4,12,9\nMay 11,8,14'],
   line: [table, 'Tiles,Frame time (ms)\n50,4.1\n100,7.9\n200,16.2'],
-  diagram: ['One arrow a line. A label can follow a colon.', 'Plan -> Build -> Check\nCheck -> Build: fixes needed\nCheck -> Ship']
+  diagram: ['One arrow a line. A label can follow a colon.', 'Plan -> Build -> Check\nCheck -> Build: fixes needed\nCheck -> Ship'],
+  table: ['First line: the name of each column. Then one line for each row, with any text. Markdown tables work too.',
+    'Option,Cost,Notes\nRedis,Low,Already installed\nPostgres,Medium,"Needs setup, backups"']
 }
 
 function encoded(file) {
@@ -83,7 +85,7 @@ export function visualEditor(picture, item = {}, defaults = {}) {
     }
   }, el('div', 'fields', ...labels))
   if (labels.paste) edit.onpaste = labels.paste
-  const name = picture ? 'picture' : 'graph'
+  const name = picture ? 'picture' : !id ? 'graph or table' : item.kind === 'table' ? 'table' : 'graph'
   const body = panel((id ? 'Edit ' : 'New ') + name, edit)
   edit.querySelector('input').focus()
   if (id) body.append(muted('Added by ' + item.created_by + ' · ' + time(item.created_at)), el('p', '', button('Delete ' + name, async () => {

@@ -1571,8 +1571,9 @@ def _group_action(tickets, r, args, action):
             g = tickets.update_group(r, args.gid, **fields)
         print(json.dumps(g, ensure_ascii=False) if args.json else _group_row(g))
     elif action == "group-rm":
-        res = tickets.delete_group(r, args.gid, move_to=args.move_to)
-        done = f"deleted {store.terminal_line(res['id'])} (moved {res['moved']})"
+        res = tickets.delete_group(r, args.gid, move_to=args.move_to, contents=args.contents)
+        what = ", ".join(f"{n} {kind}" for kind, n in res["deleted"].items()) if args.contents else f"moved {res['moved']}"
+        done = f"deleted {store.terminal_line(res['id'])} ({what})"
         print(json.dumps(res, ensure_ascii=False) if args.json else done)
     else:
         return None
@@ -2160,7 +2161,10 @@ def build_parser():
         p.add_argument("--parent", default=None, help="the group to put it under (empty moves it to the top level)")
         p = sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
         p.add_argument("gid")
-        p.add_argument("--move-to", dest="move_to", default=None)
+        fate = p.add_mutually_exclusive_group()
+        fate.add_argument("--move-to", dest="move_to", default=None, help="the group that gets what is inside")
+        fate.add_argument("--contents", action="store_true",
+                          help="also delete its subgroups and all tickets, chats and visuals in them")
 
     def _add_ticket_field_flags(p):
         p.add_argument("--description", default=None)
@@ -2234,10 +2238,10 @@ def build_parser():
     p.add_argument("--group", default=None)
     p.add_argument("--room", dest="plan_room", default=None)
     _add_group_parsers(pln_sub)
-    p = pln_sub.add_parser("art-list", parents=[shared], allow_abbrev=False, help="pictures and graphs in the groups")
+    p = pln_sub.add_parser("art-list", parents=[shared], allow_abbrev=False, help="pictures, graphs and tables in the groups")
     p.add_argument("--group", default=None)
     p.add_argument("--room", dest="plan_room", default=None)
-    p = pln_sub.add_parser("art-add", parents=[shared], allow_abbrev=False, help="add a picture or a graph to a group")
+    p = pln_sub.add_parser("art-add", parents=[shared], allow_abbrev=False, help="add a picture, graph or table to a group")
     p.add_argument("title")
     p.add_argument("--as", dest="as_agent", required=True)
     p.add_argument("--group", default="")
@@ -2249,6 +2253,7 @@ def build_parser():
     source.add_argument("--bar", metavar="FILE", help=table)
     source.add_argument("--line", metavar="FILE", help=table)
     source.add_argument("--diagram", metavar="FILE", help="boxes and arrows, a line each: A -> B: label")
+    source.add_argument("--table", metavar="FILE", help="CSV or a Markdown table, with any text in the cells")
     p = pln_sub.add_parser("art-set", parents=[shared], allow_abbrev=False, help="change a picture's text or a graph")
     p.add_argument("id")
     p.add_argument("--as", dest="as_agent", required=True)
@@ -2256,7 +2261,7 @@ def build_parser():
     p.add_argument("--caption", default=None)
     p.add_argument("--group", default=None)
     p.add_argument("--room", dest="plan_room", default=None)
-    p.add_argument("--kind", default=None, help="show a graph as bar, line or diagram")
+    p.add_argument("--kind", default=None, help="show a graph as bar, line, diagram or table")
     p.add_argument("--data", metavar="FILE", default=None, help="new graph data (- for stdin)")
     p = pln_sub.add_parser("art-rm", parents=[shared], allow_abbrev=False)
     p.add_argument("id")

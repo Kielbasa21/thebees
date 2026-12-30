@@ -1,4 +1,5 @@
 import { el } from './ui.js'
+import { linked } from './links.js'
 
 const ruler = document.createElement('canvas').getContext('2d')
 const measure = text => {
@@ -297,7 +298,21 @@ function table(kind, graph) {
     el('thead', '', line('th', head)), el('tbody', '', ...rows.map(cells => line('td', cells))))))
 }
 
+const numeric = /^[-+]?[$€£]?\d[\d,.]*\s?(%|[a-z]{1,3})?$/i
+
+function textTable({ head, rows }, title) {
+  const right = head.map((_, i) => rows.some(cells => cells[i]) && rows.every(cells => !cells[i] || numeric.test(cells[i])))
+  const line = (tag, cells) => el('tr', '', ...cells.map((cell, i) => el(tag, right[i] ? 'number' : '', ...linked(cell))))
+  const pane = el('div', 'pane text-table', el('table', '', el('thead', '', line('th', head)),
+    el('tbody', '', ...rows.map(cells => line('td', cells)))))
+  pane.tabIndex = 0
+  pane.setAttribute('role', 'region')
+  pane.setAttribute('aria-label', title + ' (table)')
+  return pane
+}
+
 export function chart(kind, graph, title) {
+  if (kind === 'table') return textTable(graph, title)
   const plot = el('div', 'plot')
   const node = el('div', 'chart', plot, table(kind, graph))
   const label = drawing => {

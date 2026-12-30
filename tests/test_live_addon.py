@@ -323,6 +323,10 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertEqual(self._run(["plan", "art-set", graph["id"], "--as", "worker-a", "--title", "x"])[0], 0)
         del os.environ["THEBEES_AGENT"]
         self.assertEqual(ok("plan", "art-rm", graph["id"]), {"id": graph["id"]})
+        table = ok("plan", "art-add", "T", "--as", "a", "--group", sub, "--table", "-", stdin_text="|A|B|\n|-|-|\n|x|y|\n")
+        self.assertEqual(table["graph"], {"head": ["A", "B"], "rows": [["x", "y"]]})
+        self.assertEqual(self._run(["plan", "group-rm", top, "--contents"])[1].strip(),
+                         f"deleted {top} (2 groups, 0 tickets, 0 chats, 2 artifacts)")
 
     def test_worker_scope_and_refusals(self):
         rc, out, _ = self._run(["ticket", "group-add", "G", "--description", "d", "--json"])
