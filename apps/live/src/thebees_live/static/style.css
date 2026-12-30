@@ -269,7 +269,7 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .filter label { cursor: pointer; padding: 7px 5px; border-radius: 5px; color: var(--ink) }
 .filter label:hover { background: var(--hover) }
 .filter input:first-child { margin-left: 0 }
-.agents .filter { display: flex; gap: 0 14px; margin: 0 0 14px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px }
+.agents .filter { display: flex; flex-wrap: wrap; gap: 0 14px; margin: 0 0 14px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px }
 .room h2 { flex: 1 }
 .collapse { width: 100%; padding: 6px 4px 6px 20px; text-indent: -16px; border: 0; background: none; text-align: left; font: inherit;
   letter-spacing: inherit; text-transform: inherit }

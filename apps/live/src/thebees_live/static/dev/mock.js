@@ -74,7 +74,7 @@ const rooms = ['runtime', 'live-web'].map((room, i) => ({
   goal_subtitle: '', messages: 24, last_activity: ago(2), present: 4, working: 2, blocked: 1, cost_usd: 4.2,
   tracks: [{ name: 'Implementation', done: 2, total: 3 }, { name: 'Verification', done: 0, total: 1 }],
   members: agents.slice(0, 4).map((agent, j) => ({
-    agent, role: j ? 'worker' : 'coordinator', track: 'Implementation', harness: 'codex', model: 'GPT-6',
+    agent, role: ['coordinator', 'reviewer', 'artist', 'verifier'][j], track: 'Implementation', harness: 'codex', model: 'GPT-6',
     state: ['working', 'blocked', 'working', 'waiting'][j],
     doing: ['Reviewing changes', 'Needs a decision on retention', 'Running tests', 'Waiting for review'][j],
     state_at: ago([95, 12, 34, 3][j] + i), present: true, groups: [], turns: 12, tokens_in: 18400, tokens_out: 3120, tokens_cached: 10000,
