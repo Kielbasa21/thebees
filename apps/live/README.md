@@ -37,7 +37,7 @@ Pictures are stored in Redis, so they take up its memory.
 Each ticket names the room it comes from and the tickets it waits for. Planning sorts tickets by step: those on step 1
 wait for nothing in the plan, and tickets on the same step do not wait for each other.
 
-Planning shows the id of each chat (`PLAN-3`) and group (`g-2`), as the command line uses them. Where a chat message,
+Planning labels each chat and visual with what it is, such as Chat, Table or Line graph. Planning shows the id of each chat (`PLAN-3`) and group (`g-2`), as the command line uses them. Where a chat message,
 summary, group description, caption, ticket activity, room post or worker note names a chat or a ticket that exists,
 the id is a link to it. A ticket lists the ones that its own text names under "Mentions". The address of the page works
 too: add `#PLAN-3` or `#BEE-12`.

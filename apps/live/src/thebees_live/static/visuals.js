@@ -6,6 +6,7 @@ import { linked } from './links.js'
 
 const MAX_PICTURE = 4 * 1024 * 1024
 const kinds = [['bar', 'Bar graph'], ['line', 'Line graph'], ['diagram', 'Diagram'], ['table', 'Table']]
+const kindNames = { picture: 'Picture', ...Object.fromEntries(kinds) }
 const table = 'First line: a heading for the labels, then the name of each series. Then one line for each label. ' +
   'Cells pasted from a spreadsheet work too.'
 const help = {
@@ -108,7 +109,7 @@ function visual({ id }) {
       content.target = '_blank'
       content.title = 'Open full size'
     } else content = chart(item.kind, item.graph, title)
-    return [row(el('b', '', title), button('···', () => visualEditor(picture, item), 'plain', 'Edit ' + title)), content,
+    return [row(el('span', 'tag', kindNames[item.kind] || 'Visual'), el('b', '', title), button('···', () => visualEditor(picture, item), 'plain', 'Edit ' + title)), content,
       ...caption ? [el('figcaption', 'muted', ...linked(caption))] : []]
   })
 }
