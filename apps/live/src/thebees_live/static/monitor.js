@@ -131,12 +131,15 @@ function agentRows(node, agents, none) {
       el('b', '', a.task), a.doing, el('span', '', a.model), muted(a.agent + ' · ' + a.room)
     ].filter(Boolean)), none)
 }
+// Any other role, such as verifier or tester, counts as a worker.
+const KINDS = ['Coordinator', 'Worker', 'Artist', 'Reviewer', 'Researcher']
+const kindOf = role => KINDS.find(kind => kind.toLowerCase() === role) || 'Worker'
 function agentPanel() {
   const heading = el('h3')
   const working = el('div')
   const idle = el('div')
   const toggle = collapsible('agents.waiting', idle, false)
-  const filter = el('fieldset', 'filter', ...['Coordinator', 'Worker'].map(kind => {
+  const filter = el('fieldset', 'filter', ...KINDS.map(kind => {
     const check = input('Show ' + kind.toLowerCase() + 's', 'checkbox')
     check.checked = !prefs.kinds.includes(kind)
     check.onchange = () => {
@@ -148,9 +151,8 @@ function agentPanel() {
   filter.setAttribute('aria-label', 'Agents to show')
   const node = el('div', 'agents', filter, heading, working, el('h3', '', toggle), idle)
   node.update = () => {
-    // Every role but coordinator, such as reviewer or artist, counts as a worker.
     const agents = state.resources.rooms.flatMap(r => r.members.map(m => ({ ...m, room: r.room })))
-      .filter(a => !prefs.kinds.includes(a.role === 'coordinator' ? 'Coordinator' : 'Worker'))
+      .filter(a => !prefs.kinds.includes(kindOf(a.role)))
       .sort((a, b) => a.state_at < b.state_at ? -1 : a.state_at > b.state_at ? 1 : 0)
     const busy = agents.filter(a => a.state === 'working')
     const rest = agents.filter(a => a.state === 'waiting' || a.state === 'blocked')

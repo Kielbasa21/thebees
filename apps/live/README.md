@@ -51,8 +51,8 @@ waits for. Only titles are shown, never commands.
 
 On the right, the tab lists the agents at work in all rooms, whether or not they run a job: role, task, model, and how
 long each has been working. The task is the agent's `--track` title, or else its `--doing` text. Waiting and blocked
-agents are in a collapsed list below. The checkboxes at the top show or hide coordinators and workers; every other role,
-such as reviewer or artist, counts as a worker. Click an agent for its log, notes and posts.
+agents are in a collapsed list below. The checkboxes at the top show or hide coordinators, workers, artists, reviewers
+and researchers; any other role, such as verifier or tester, counts as a worker. Click an agent for its log, notes and posts.
 
 ## Access
 
