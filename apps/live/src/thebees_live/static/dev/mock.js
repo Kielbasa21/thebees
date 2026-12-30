@@ -52,7 +52,7 @@ const tickets = Array.from({ length: 48 }, (_, i) => ({
   priority: priorities[(i + 2) % 4], assignee: agents[(i * 3) % 5], rank: i,
   room: i % 2 ? 'live-web' : 'runtime', chat: i < 6 ? 'PLAN-1' : '',
   depends_on: i && i < 6 ? ['BEE-' + (118 + Math.floor((i - 1) / 2))] : i === 9 ? ['BEE-118', 'BEE-125'] : [],
-  goal: 'Keep active work visible across reconnects.', outcome: i === 4 ? 'Setup tested on a clean Mac.' : ''
+  goal: i === 2 ? 'Recover as agreed in PLAN-1, on top of BEE-118.' : 'Keep active work visible across reconnects.', outcome: i === 4 ? 'Setup tested on a clean Mac.' : ''
 }))
 const chats = ['Recover after a disconnect', 'Worker lifecycle', 'Release checklist'].map((title, i) => ({
   ...meta, title, id: 'PLAN-' + (i + 1), group: i < 2 ? 'g-0' : 'g-1', room: i < 2 ? 'runtime' : 'live-web', status: 'open',
@@ -61,7 +61,8 @@ const chats = ['Recover after a disconnect', 'Worker lifecycle', 'Release checkl
 const messages = new Map([['PLAN-1', [
   { id: '1', at: ago(32), author: 'web', body: 'What happens when a developer closes their laptop during a run?' },
   { id: '2', at: ago(31), author: 'planner', body: 'Workers may lose the room connection. Start by preserving their place in the conversation and retrying pending writes.' },
-  { id: '3', at: ago(26), author: 'web', body: 'Let’s cover the dashboard too. Keep unsent comments intact.' }
+  { id: '3', at: ago(26), author: 'web', body: 'Let’s cover the dashboard too. Keep unsent comments intact.' },
+  { id: '4', at: ago(20), author: 'planner', body: 'Filed as BEE-120, after BEE-118. The release side is in PLAN-3. BEE-9999 does not exist yet.' }
 ]]])
 const activity = new Map()
 const rooms = ['runtime', 'live-web'].map((room, i) => ({
