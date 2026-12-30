@@ -136,16 +136,28 @@ function agentPanel() {
   const working = el('div')
   const idle = el('div')
   const toggle = collapsible('agents.waiting', idle, false)
-  const node = el('div', 'agents', heading, working, el('h3', '', toggle), idle)
+  const filter = el('fieldset', 'filter', ...['Coordinator', 'Worker'].map(kind => {
+    const check = input('Show ' + kind.toLowerCase() + 's', 'checkbox')
+    check.checked = !prefs.kinds.includes(kind)
+    check.onchange = () => {
+      remember('kinds', kind, !check.checked)
+      node.update()
+    }
+    return el('label', 'row', check, kind)
+  }))
+  filter.setAttribute('aria-label', 'Agents to show')
+  const node = el('div', 'agents', filter, heading, working, el('h3', '', toggle), idle)
   node.update = () => {
+    // Every role but coordinator, such as reviewer or artist, counts as a worker.
     const agents = state.resources.rooms.flatMap(r => r.members.map(m => ({ ...m, room: r.room })))
+      .filter(a => !prefs.kinds.includes(a.role === 'coordinator' ? 'Coordinator' : 'Worker'))
       .sort((a, b) => a.state_at < b.state_at ? -1 : a.state_at > b.state_at ? 1 : 0)
     const busy = agents.filter(a => a.state === 'working')
     const rest = agents.filter(a => a.state === 'waiting' || a.state === 'blocked')
     heading.textContent = 'Agents at work · ' + busy.length
     toggle.textContent = 'Waiting or blocked · ' + rest.length
-    agentRows(working, busy, 'No agents are working')
-    agentRows(idle, rest, 'No agents are waiting')
+    agentRows(working, busy, prefs.kinds.length ? 'No agents match the filter' : 'No agents are working')
+    agentRows(idle, rest, prefs.kinds.length ? 'No agents match the filter' : 'No agents are waiting')
   }
   return node
 }
@@ -208,8 +220,8 @@ function openWorker(room, agent) {
   worker.update()
 }
 
-// Collapsed sections and hidden rooms survive live updates, tab changes and reloads.
-const prefs = { toggled: [], hidden: [] }
+// Collapsed sections, hidden rooms and hidden kinds of agent survive live updates, tab changes and reloads.
+const prefs = { toggled: [], hidden: [], kinds: [] }
 try {
   const saved = JSON.parse(localStorage.getItem('thebees.resources'))
   for (const name in prefs) if (Array.isArray(saved?.[name])) prefs[name] = saved[name]
