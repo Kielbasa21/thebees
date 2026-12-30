@@ -476,7 +476,7 @@ function chatView(id) {
   }, body, note)
   const tickets = el('div')
   let current
-  const conversation = el('section', 'conversation', row(el('code', '', id), heading,
+  const conversation = el('section', 'conversation', row(el('span', 'tag', 'Chat'), el('code', '', id), heading,
     button('Edit chat', () => editor('chat', state.chats.find(c => c.id === id)))), summary, messages, composer)
   const node = el('div', 'chat', conversation, el('aside', '',
     row(el('h3', '', 'Linked tickets'), button('+ Ticket', () =>
@@ -534,7 +534,7 @@ function groupView(id) {
       muted([amount(c.total.tickets, 'ticket'), amount(c.total.chats, 'chat'), amount(c.total.artifacts, 'visual')].join(' · '))
     ]))
     list(chats, g.chats, byId, ({ id }) => changed(button('', () => openPlan({ chat: id }), 'linked'), c => [
-      row(el('code', '', c.id), muted([c.status || 'Unknown', c.room || 'No room', amount(c.message_count, 'message')].join(' · '))), el('b', '', c.title), c.summary
+      row(el('span', 'tag', 'Chat'), el('code', '', c.id), muted([c.status || 'Unknown', c.room || 'No room', amount(c.message_count, 'message')].join(' · '))), el('b', '', c.title), c.summary
     ]), 'No chats in this group')
     planTickets(tickets, g.tickets, 'No tickets in this group')
   }
@@ -615,8 +615,8 @@ export function planning() {
         chats.style.setProperty('--depth', g.depth || 0)
         list(chats, isFolded(id) ? [] : g.chats, byId, ({ id }) => {
           const name = el('span')
-          const choose = button(name, () => openPlan({ chat: id }), 'plain')
-          choose.append(el('code', 'muted', id))
+          const choose = button(el('span', 'tag', 'Chat'), () => openPlan({ chat: id }), 'plain')
+          choose.append(name, el('code', 'muted', id))
           choose.update = item => {
             name.textContent = item.title
             choose.setAttribute('aria-pressed', String(item.id === chat?.id))

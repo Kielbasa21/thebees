@@ -271,6 +271,7 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .room .workers h3 { margin: 14px 0 4px }
 .alert, .tag { font-size: 12px; width: fit-content; padding: 2px 6px; border-radius: 4px; background: var(--hover) }
 .alert { background: #922c38; color: white }
+.tag { flex: none; font-weight: 400 }
 .recent article { display: flex; align-items: baseline; gap: 8px; padding: 4px 0 }
 .recent .row { display: contents }
 .recent article > * > *, .recent article > .muted { flex: none; max-width: 30% }
