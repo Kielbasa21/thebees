@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from thebees import spawn, store, tickets
@@ -24,6 +25,7 @@ DIGEST_INTERVAL_S = 60
 DIGEST_POSTS = 40
 DIGEST_BODY_CHARS = 600
 SCAN_POSTS = 200
+HAND_OVER_INTERVAL_S = 20
 SPAWN_TIMEOUT_S = 120
 
 
@@ -71,11 +73,32 @@ def digest_text(picked: list) -> str:
     return "\n".join(lines)
 
 
+def coordinators(r, room: str) -> list[str]:
+    """The room's coordinators: those present, or else those that have not retired."""
+    found = [m for m in store.list_roster(r, room) if m.get("role") == "coordinator" and m.get("state") != "retired"]
+    return [m["agent"] for m in found if m["present"]] or [m["agent"] for m in found]
+
+
+def hand_over_text(found: list[dict]) -> str:
+    lines = ["The planner filed these tickets from the user's planning chats, and nobody has taken them:"]
+    for ticket in tickets.in_order(found):
+        chat = f" ({ticket['chat']})" if ticket["chat"] else ""
+        waits = f", after {', '.join(ticket['depends_on'])}" if ticket["depends_on"] else ""
+        lines.append(f"- {ticket['id']}{chat}{waits}: {store.terminal_line(ticket['title'])}")
+    lines.append(
+        "The planner cannot start agents. Read each ticket with `thebees ticket show ID`, and its chat with "
+        "`thebees plan show ID`: the messages from `web` are the user's own words, and say which agents they want. "
+        "Fit the work around what is running, in the order given, and set each ticket's assignee when it starts."
+    )
+    return "\n".join(lines)
+
+
 class Assistants:
     def __init__(self, url: str) -> None:
         self.url = url
         self._lock = threading.Lock()
         self._pids: dict[tuple[str, str], int] = {}
+        self._next_hand_over = 0.0
 
     # ---- processes ---------------------------------------------------------
 
@@ -165,6 +188,40 @@ class Assistants:
             f"`thebees plan say {chat_id}`."
         )
         store.append_post(r, room, store.make_fields(ACTOR, "planner", body, kind="question"))
+
+    def hand_over(self, r) -> bool:
+        """Tell each room's coordinator about the planner's tickets nobody has taken. True when one was told.
+
+        A ticket is handed over once. In a room without a coordinator it waits until one joins.
+        """
+        if time.monotonic() < self._next_hand_over:
+            return False
+        self._next_hand_over = time.monotonic() + HAND_OVER_INTERVAL_S
+        desk = store.moved_to(r, tickets.get_settings(r)["desk_room"])
+        if r.exists(store.k_presence(desk, "planner")) and r.hget(store.k_member(desk, "planner"), "state") == "working":
+            return False  # it may still be filing the rest of the plan
+        handed = r.smembers(_k("handed_over"))
+        rooms: dict[str, list[dict]] = {}
+        for ticket in tickets.list_tickets(r):
+            if (
+                ticket["created_by"] == "planner" and ticket["room"] and not ticket["assignee"]
+                and ticket["status"] in ("backlog", "todo") and ticket["id"] not in handed
+            ):
+                rooms.setdefault(store.moved_to(r, ticket["room"]), []).append(ticket)
+        told = False
+        for room, found in rooms.items():
+            names = coordinators(r, room)
+            if not names or room == desk:
+                continue
+            with r.pipeline() as pipe:
+                post = store.make_fields(ACTOR, ",".join(names), hand_over_text(found), kind="question")
+                pipe.xadd(store.k_stream(room), post)
+                pipe.sadd(_k("handed_over"), *(ticket["id"] for ticket in found))
+                pipe.execute()
+            for ticket in found:
+                tickets.comment_ticket(r, ticket["id"], f"Handed to {', '.join(names)} in room {room}", actor=ACTOR)
+            told = True
+        return told
 
     # ---- the tracker's digest ----------------------------------------------
 

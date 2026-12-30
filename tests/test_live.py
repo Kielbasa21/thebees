@@ -416,6 +416,57 @@ class BoardCacheTests(LiveCase):
             self.assertEqual(len(view.build(self.r)["rooms"][0]["recent_posts"]), 2)
 
 
+class HandOverTests(LiveCase):
+    def setUp(self):
+        super().setUp()
+        self.agents = assistants.Assistants("redis://unused")
+
+    def member(self, room, name, role="coordinator", state="working", present=False):
+        self.r.hset(store.k_member(room, name), mapping={"role": role, "state": state})
+        if present:
+            self.r.set(store.k_presence(room, name), "1")
+
+    def hand_over(self):
+        self.agents._next_hand_over = 0.0
+        return self.agents.hand_over(self.r)
+
+    def told(self, room="hive"):
+        return [fields for _, fields in self.r.xrange(store.k_stream(room))]
+
+    def test_untaken_planner_tickets_reach_the_coordinator_once_and_in_order(self):
+        self.member("hive", "boss", present=True)
+        self.member("hive", "old-boss")
+        self.member("hive", "gone-boss", state="retired")
+        self.member("hive", "dev", role="worker", present=True)
+        chat = tickets.add_chat(self.r, "Wells", actor="web", room="hive")["id"]
+        last = tickets.add_ticket(self.r, "Compile", actor="planner", room="hive", chat=chat)["id"]
+        first = tickets.add_ticket(self.r, "Research", actor="planner", room="hive", chat=chat)["id"]
+        tickets.update_ticket(self.r, last, actor="planner", depends_on=[first])
+        for skipped in ({"actor": "web", "room": "hive"}, {"actor": "planner"},
+                        {"actor": "planner", "room": "hive", "assignee": "dev"},
+                        {"actor": "planner", "room": "hive", "status": "done"}):
+            tickets.add_ticket(self.r, "Not this", **skipped)
+        self.assertTrue(self.hand_over())
+        self.assertFalse(self.hand_over())
+        (post,) = self.told()
+        self.assertEqual((post["from"], post["to"], post["kind"]), ("web", "boss", "question"))
+        self.assertLess(post["body"].index(f"{first} ({chat}): Research"),
+                        post["body"].index(f"{last} ({chat}), after {first}: Compile"))
+        self.assertNotIn("Not this", post["body"])
+        self.assertIn("Handed to boss", tickets.get_ticket(self.r, first)["activity"][-1]["text"])
+
+    def test_it_waits_for_the_planner_to_finish_and_for_a_coordinator(self):
+        self.member("live-desk", "planner", role="worker", present=True)
+        tickets.add_ticket(self.r, "Research", actor="planner", room="hive")
+        self.member("hive", "gone-boss", state="retired")
+        self.assertFalse(self.hand_over())
+        self.member("live-desk", "planner", role="worker", state="waiting")
+        self.assertFalse(self.hand_over())
+        self.member("hive", "boss")
+        self.assertTrue(self.hand_over())
+        self.assertEqual([post["to"] for post in self.told()], ["boss"])
+
+
 class DigestTests(LiveCase):
     def setUp(self):
         super().setUp()
