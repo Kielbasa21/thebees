@@ -1,6 +1,7 @@
 export const statuses = {
   backlog: 'Backlog', todo: 'To do', in_progress: 'In progress', review: 'Review', done: 'Done'
 }
+export const chatStatuses = { open: 'Open', planned: 'Planned', done: 'Done' }
 export const priorities = ['low', 'medium', 'high', 'urgent']
 export const colors = ['slate', 'blue', 'teal', 'green', 'amber', 'orange', 'red', 'pink', 'violet']
 export const money = n => n == null ? '—' : '$' + Number(n).toFixed(2)

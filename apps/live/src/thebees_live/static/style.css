@@ -177,7 +177,6 @@ form button { margin-right: 6px }
 .plan > div + div code { flex: none; margin-left: auto; font-size: 11px }
 .conversation > .row > code, .overview .toolbar code { flex: none; color: var(--dim) }
 .ref { color: var(--focus) }
-.room-picker { padding: 0 5px 16px }
 .about { padding: 8px 15px; border-bottom: 1px solid var(--line) }
 .overview { height: 100%; overflow: auto; padding: 5px 24px 24px }
 .overview .toolbar { padding: 15px 0 5px; border: 0 }
@@ -254,7 +253,10 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .pane { overflow: auto }
 .filter { border: 0; padding: 0; margin: 8px 0 0 }
 .board aside > h3 { padding: 0 5px }
-.board aside > .filter + .row { margin-top: 18px }
+.filters { margin-bottom: 14px }
+.filters h3 { padding: 0 5px }
+.filters .filter { margin-top: 2px }
+.filters .filter label { padding-block: 4px; font-size: 13px }
 .filter label { cursor: pointer; padding: 7px 5px; border-radius: 5px; color: var(--ink) }
 .filter label:hover { background: var(--hover) }
 .filter input:first-child { margin-left: 0 }
@@ -292,14 +294,14 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
   .workspace, .chat-area { flex: 1 }
   .conversation { padding: 10px; flex: 1 }
   .overview { padding: 0 12px 12px }
-  .room-picker { padding-bottom: 4px }
-  .planning > aside { max-height: 38dvh }
+  .planning > aside, .board > aside { max-height: 38dvh }
   .conversation form > * { margin-bottom: 4px }
   .chat aside { max-height: 18dvh }
   .monitor { padding: 12px }
   .pane { flex: 1 }
   .filter { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 0 }
-  .board aside > .filter + .row { margin-top: 0 }
+  .filters { margin-bottom: 4px }
+  .filters .filter > div { display: contents }
   .recent article { flex-wrap: wrap; row-gap: 0 }
   .recent article > .muted { display: none }
   .recent .row code { flex: 1 1 0; max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }

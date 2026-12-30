@@ -29,12 +29,13 @@ export function visualEditor(picture, item = {}, defaults = {}) {
   const fields = {
     title: input('Title'),
     group: select('Group', groupOptions(), value('group')),
-    room: select('Room', [['', 'No room'], ...roomNames()], value('room')),
+    room: select('Room', [['', id ? 'No room' : 'Choose a room'], ...roomNames()], value('room')),
     caption: input('Caption', 'textarea')
   }
   fields.title.value = value('title')
   fields.title.required = true
   fields.title.maxLength = 200
+  fields.room.required = !id && roomNames().length > 0
   fields.caption.value = value('caption')
   const labels = [el('label', 'wide', 'Title', fields.title), el('label', '', 'Group', fields.group), el('label', '', 'Room', fields.room)]
   let file
