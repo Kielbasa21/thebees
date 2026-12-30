@@ -50,12 +50,12 @@ const tickets = Array.from({ length: 48 }, (_, i) => ({
   group: i % 11 === 8 ? '' : i % 10 === 0 ? 'g-6' : i % 20 === 5 ? 'g-7' : groups[i % 5].id, status: Object.keys(statuses)[(i + Math.floor(i / 5)) % 5],
   description: 'Check the behavior in a fresh room and after a reconnect.',
   priority: priorities[(i + 2) % 4], assignee: agents[(i * 3) % 5], rank: i,
-  room: i % 2 ? 'live-web' : 'runtime', chat: i < 6 ? 'PLAN-1' : '',
+  room: i === 5 || i === 30 ? '' : i % 2 ? 'live-web' : 'runtime', chat: i < 6 ? 'PLAN-1' : '',
   depends_on: i && i < 6 ? ['BEE-' + (118 + Math.floor((i - 1) / 2))] : i === 9 ? ['BEE-118', 'BEE-125'] : [],
   goal: i === 2 ? 'Recover as agreed in PLAN-1, on top of BEE-118.' : 'Keep active work visible across reconnects.', outcome: i === 4 ? 'Setup tested on a clean Mac.' : ''
 }))
-const chats = ['Recover after a disconnect', 'Worker lifecycle', 'Release checklist'].map((title, i) => ({
-  ...meta, title, id: 'PLAN-' + (i + 1), group: i < 2 ? 'g-0' : 'g-1', room: i < 2 ? 'runtime' : 'live-web', status: 'open',
+const chats = ['Recover after a disconnect', 'Worker lifecycle', 'Release checklist', 'Imported notes'].map((title, i) => ({
+  ...meta, title, id: 'PLAN-' + (i + 1), group: i < 2 ? 'g-0' : 'g-1', room: ['runtime', 'runtime', 'live-web', ''][i], status: ['open', 'done', 'planned', ''][i],
   summary: i ? '' : 'Plan recovery for the local development workflow.'
 }))
 const messages = new Map([['PLAN-1', [

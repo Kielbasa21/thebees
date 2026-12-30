@@ -16,8 +16,12 @@ PYTHONPATH=src:apps/live/src python -m thebees_live.server --no-open
 ## Groups and rooms
 
 The board and planning share one set of groups. Each has a short description of what belongs in it, which the
-tracker and planner read to choose a group for a ticket. Planning shows one room at a time: its groups, chats,
-visuals and tickets.
+tracker and planner read to choose a group for a ticket.
+
+The Status and Room checkboxes above the groups filter everything on the board and in Planning: tickets, chats,
+visuals, columns and counts. Both pages share the same choices, and each section collapses. Unknown stands for items
+without a status or room; visuals have no status, so they count as Unknown there. Planning also lists the two statuses
+that only chats have, open and planned. Chats that are done go with Done.
 
 A group can hold subgroups, to any depth. Choosing a group on the board shows the tickets of its subgroups too, and
 the counts include them. The arrow beside a group folds its subgroups away.
@@ -25,9 +29,6 @@ the counts include them. The arrow beside a group folds its subgroups away.
 In Planning a group can also hold visuals: a picture (PNG, JPEG, GIF or WebP, up to 4 MB, chosen or pasted), a bar or
 line graph from pasted CSV or spreadsheet cells, or a diagram from lines such as `Plan -> Build: label`. Agents add
 them with `thebees plan art-add`. Pictures are stored in Redis, so they take up its memory.
-
-The checkboxes in the collapsible section above the board's groups choose which statuses the ticket counts beside the
-groups include. They do not hide any columns.
 
 Each ticket names the room it comes from and the tickets it waits for. Planning sorts tickets by step: those on step 1
 wait for nothing in the plan, and tickets on the same step do not wait for each other.
