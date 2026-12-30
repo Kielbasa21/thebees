@@ -20,7 +20,7 @@ ACTIVITY_CAP = 200
 RANK_STEP = 1000.0
 DEFAULT_DESK_ROOM = "live-desk"
 
-_GROUP_FIELDS = ("name", "color", "description")
+_GROUP_FIELDS = ("name", "color", "description", "parent")
 _TICKET_FIELDS = (
     "title", "description", "group", "status", "priority",
     "assignee", "room", "chat", "goal", "outcome", "depends_on", "rank",
@@ -73,6 +73,14 @@ def k_chat(cid, prefix=None):
 
 def k_messages(cid, prefix=None):
     return _k("messages", cid, prefix=prefix)
+
+
+def k_artifacts(prefix=None):
+    return _k("artifacts", prefix=prefix)
+
+
+def k_artifact(aid, prefix=None):
+    return _k("artifact", aid, prefix=prefix)
 
 
 def _check_id(value, label, *, allow_empty=False):
@@ -179,6 +187,8 @@ def _validate_group_fields(fields: dict) -> dict:
             out[k] = _check_choice(v, COLORS, "color")
         elif k == "description":
             out[k] = _check_text(v, "description", allow_empty=False)
+        elif k == "parent":
+            out[k] = _check_id(v, "parent", allow_empty=True)
     return out
 
 
@@ -275,6 +285,9 @@ end
 _LUA_ADD_GROUP = _LUA_PREAMBLE + """
 local p = ARGV[1]
 local data = cjson.decode(ARGV[2])
+if data.parent ~= "" and redis.call("EXISTS", p .. ":live:group:" .. data.parent) == 0 then
+  return {"not_found", "unknown group: " .. data.parent}
+end
 local id = "g-" .. tostring(redis.call("INCR", p .. ":live:seq:group"))
 data.id = id
 local args = {}
@@ -285,7 +298,7 @@ end
 redis.call("HSET", p .. ":live:group:" .. id, unpack(args))
 redis.call("SADD", p .. ":live:groups", id)
 bump(p)
-return id
+return {"ok", id}
 """
 
 # ARGV: p, gid, fields_json
@@ -296,9 +309,19 @@ if redis.call("EXISTS", key) == 0 then
   return {"not_found", "unknown group: " .. gid}
 end
 local fields = cjson.decode(ARGV[3])
+local above = fields.parent or ""
+if above ~= "" and redis.call("EXISTS", p .. ":live:group:" .. above) == 0 then
+  return {"not_found", "unknown group: " .. above}
+end
+while above ~= "" do
+  if above == gid then
+    return {"bad_input", "group " .. gid .. " cannot go under itself or one of its subgroups"}
+  end
+  above = redis.call("HGET", p .. ":live:group:" .. above, "parent") or ""
+end
 local changed = false
 for k, v in pairs(fields) do
-  local old = redis.call("HGET", key, k)
+  local old = redis.call("HGET", key, k) or ""
   if old ~= v then
     redis.call("HSET", key, k, v)
     changed = true
@@ -325,7 +348,7 @@ if has_move and move_to ~= "" then
   end
 end
 local matching = {}
-for _, kind in ipairs({"ticket", "chat"}) do
+for _, kind in ipairs({"ticket", "chat", "artifact"}) do
   for _, id in ipairs(redis.call("SMEMBERS", p .. ":live:" .. kind .. "s")) do
     if redis.call("HGET", p .. ":live:" .. kind .. ":" .. id, "group") == gid then
       matching[#matching + 1] = {kind = kind, id = id}
@@ -340,6 +363,11 @@ for _, item in ipairs(matching) do
   if item.kind == "ticket" then
     push_activity(p, item.id, {at = now, actor = "system", kind = "changed", field = "group", old = gid, new = move_to, text = ""}, cap)
   end
+end
+local above = redis.call("HGET", key, "parent") or ""
+for _, id in ipairs(redis.call("SMEMBERS", p .. ":live:groups")) do
+  local child = p .. ":live:group:" .. id
+  if redis.call("HGET", child, "parent") == gid then redis.call("HSET", child, "parent", above) end
 end
 redis.call("DEL", key)
 redis.call("SREM", p .. ":live:groups", gid)
@@ -758,15 +786,17 @@ def _ticket_from_hash(data: dict) -> dict:
     }
 
 
-def _group_from_hash(data: dict, ticket_count: int, chat_count: int) -> dict:
+def _group_from_hash(data: dict, ticket_count: int = 0, chat_count: int = 0, artifact_count: int = 0) -> dict:
     return {
         "id": data.get("id", ""),
         "name": data.get("name", ""),
         "color": data.get("color", "slate"),
         "description": data.get("description", ""),
+        "parent": data.get("parent", ""),
         "created_at": data.get("created_at", ""),
         "ticket_count": ticket_count,
         "chat_count": chat_count,
+        "artifact_count": artifact_count,
     }
 
 
@@ -868,38 +898,62 @@ def merge_plan_groups(r) -> int:
     return int(r.eval(_LUA_MERGE_PLAN_GROUPS, 0, store.key_prefix()))
 
 
+def _in_tree_order(groups: list[dict]) -> list[dict]:
+    """Every group followed by its subgroups, each with its `depth`."""
+    known = {g["id"] for g in groups}
+    children: dict[str, list[dict]] = {}
+    for g in groups:
+        if g["parent"] not in known:
+            g["parent"] = ""
+        children.setdefault(g["parent"], []).append(g)
+    out = []
+    stack = [(g, 0) for g in reversed(children.get("", []))]
+    while stack:
+        g, depth = stack.pop()
+        g["depth"] = depth
+        out.append(g)
+        stack.extend((child, depth + 1) for child in reversed(children.get(g["id"], [])))
+    return out
+
+
 def list_groups(r) -> list[dict]:
+    """All groups, parents before their subgroups. Counts leave out what is in subgroups."""
     p = store.key_prefix()
     gids = sorted(r.smembers(k_groups(p)), key=lambda x: (_num_id(x), x))
     if not gids:
         return []
     in_tickets = Counter(t["group"] for t in _load_all_tickets(r, p))
-    pipe = r.pipeline()
-    for cid in r.smembers(k_chats(p)):
-        pipe.hget(k_chat(cid, p), "group")
-    in_chats = Counter(pipe.execute())
+    counts = [in_tickets]
+    for ids, key in ((k_chats, k_chat), (k_artifacts, k_artifact)):
+        pipe = r.pipeline()
+        for item_id in r.smembers(ids(p)):
+            pipe.hget(key(item_id, p), "group")
+        counts.append(Counter(pipe.execute()))
     pipe = r.pipeline()
     for gid in gids:
         pipe.hgetall(k_group(gid, p))
-    return [_group_from_hash(h, in_tickets[gid], in_chats[gid]) for gid, h in zip(gids, pipe.execute()) if h]
+    return _in_tree_order(
+        [_group_from_hash(h, *(count[gid] for count in counts)) for gid, h in zip(gids, pipe.execute()) if h])
 
 
-def add_group(r, name, *, description, color="slate", actor="") -> dict:
+def add_group(r, name, *, description, color="slate", parent="", actor="") -> dict:
     clean_name = _check_short(name, "name")
     clean_color = _check_choice(color, COLORS, "color")
     clean_desc = _check_text(description, "description", allow_empty=False)
+    clean_parent = _check_id(parent, "parent", allow_empty=True)
     _check_id(actor, "actor", allow_empty=True)
     p = store.key_prefix()
     now = store.now_iso()
     payload = {
         "name": clean_name,
+        "parent": clean_parent,
         "color": clean_color,
         "description": clean_desc,
         "created_at": now,
     }
-    gid = r.eval(_LUA_ADD_GROUP, 0, p, json.dumps(payload))
-    payload["id"] = gid
-    return _group_from_hash(payload, 0, 0)
+    res = r.eval(_LUA_ADD_GROUP, 0, p, json.dumps(payload))
+    _raise_lua_err(res)
+    return next(g for g in list_groups(r) if g["id"] == res[1])
 
 
 def update_group(r, gid, **f) -> dict:

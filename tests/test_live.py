@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -168,6 +169,31 @@ class HTTPTests(LiveCase):
             self.assertEqual(self.action(name, **payload)[0], 400, (name, payload))
         self.assertEqual(self.action("ticket_delete", id="BEE-9")[0], 404)
         self.assertEqual(self.spawns, [])
+
+    def test_subgroups_pictures_and_graphs(self):
+        top = self.ok("group_add", name="Top", description="d")["group"]
+        sub = self.ok("group_add", name="Sub", description="d", parent=top["id"])["group"]
+        self.assertEqual(self.action("group_update", id=top["id"], parent=sub["id"])[0], 400)
+        raw = b"\x89PNG\r\n\x1a\n" + bytes(300_000)
+        picture = self.ok("artifact_add", kind="picture", title="P", group=sub["id"], room="r",
+                          picture=base64.b64encode(raw).decode())["artifact"]
+        status, headers, data = self.request("GET", f"/api/picture?id={picture['id']}")
+        self.assertEqual((status, headers["Content-Type"], data), (200, "image/png", raw))
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        graph = self.ok("artifact_add", kind="bar", title="G", group=top["id"], data="Day,N\nMon,1")["artifact"]
+        self.assertEqual(graph["created_by"], "web")
+        self.ok("artifact_update", id=graph["id"], fields={"caption": "c", "data": "Day,N\nMon,2"})
+        state = self.state()
+        self.assertEqual([(g["id"], g["parent"], g["artifact_count"]) for g in state["groups"]],
+                         [(top["id"], "", 1), (sub["id"], top["id"], 1)])
+        self.assertEqual([a["id"] for a in state["artifacts"]], [picture["id"], graph["id"]])
+        self.assertEqual(state["artifacts"][1]["graph"]["series"][0]["values"], [2])
+        for bad in ({"kind": "bar", "data": "x"}, {"kind": "picture", "picture": "PHN2Zy8+"}, {"kind": "picture"}, {}):
+            self.assertEqual(self.action("artifact_add", title="B", **bad)[0], 400, bad)
+        self.ok("artifact_delete", id=picture["id"])
+        for path in (f"/api/picture?id={picture['id']}", f"/api/picture?id={graph['id']}"):
+            self.assertEqual(self.request("GET", path)[0], 404)
+        self.assertEqual(self.request("GET", "/api/picture")[0], 400)
 
     def test_ticket_and_group_actions(self):
         group = self.ok("group_add", name="Web", color="teal", description="Pages", actor="mallory")["group"]

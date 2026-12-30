@@ -16,8 +16,15 @@ PYTHONPATH=src:apps/live/src python -m thebees_live.server --no-open
 ## Groups and rooms
 
 The board and planning share one set of groups. Each has a short description of what belongs in it, which the
-tracker and planner read to choose a group for a ticket. Planning shows one room at a time: its groups, chats and
-tickets.
+tracker and planner read to choose a group for a ticket. Planning shows one room at a time: its groups, chats,
+visuals and tickets.
+
+A group can hold subgroups, to any depth. Choosing a group on the board shows the tickets of its subgroups too, and
+the counts include them. The arrow beside a group folds its subgroups away.
+
+In Planning a group can also hold visuals: a picture (PNG, JPEG, GIF or WebP, up to 4 MB, chosen or pasted), a bar or
+line graph from pasted CSV or spreadsheet cells, or a diagram from lines such as `Plan -> Build: label`. Agents add
+them with `thebees plan art-add`. Pictures are stored in Redis, so they take up its memory.
 
 The checkboxes in the collapsible section above the board's groups choose which statuses the ticket counts beside the
 groups include. They do not hide any columns.

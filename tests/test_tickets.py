@@ -14,7 +14,9 @@ from unittest import mock
 
 import fakeredis
 
-from thebees import gc, store, tickets
+from thebees import artifacts, gc, store, tickets
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 20
 
 
 def _try_real_redis():
@@ -33,9 +35,7 @@ def _prefix():
     return f"thebees_t_{uuid.uuid4().hex[:10]}"
 
 
-class TestTickets(unittest.TestCase):
-    """Full unit suite against fakeredis."""
-
+class FakeRedisCase(unittest.TestCase):
     def setUp(self):
         self._old_prefix = os.environ.get("THEBEES_KEY_PREFIX")
         self._pfx = _prefix()
@@ -50,6 +50,10 @@ class TestTickets(unittest.TestCase):
 
     def _prefix(self):
         return _prefix()
+
+
+class TestTickets(FakeRedisCase):
+    """Full unit suite against fakeredis."""
 
     def test_groups_crud_and_delete_guards(self):
         v0 = tickets.version(self.r)
@@ -564,6 +568,92 @@ class TestTicketsRealRedis(unittest.TestCase):
             msgs = list(pool.map(lambda i: tickets.say(self.r, chat["id"], f"m-{i}", actor="u"), range(12)))
         self.assertEqual(len({m["id"] for m in msgs}), 12)
         self.assertEqual(len(tickets.get_chat(self.r, chat["id"])["messages"]), 12)
+
+
+
+class TestHierarchy(FakeRedisCase):
+    def group(self, name, parent=""):
+        return tickets.add_group(self.r, name, description="d", parent=parent)["id"]
+
+    def test_groups_nest_in_tree_order(self):
+        a, b = self.group("A"), self.group("B")
+        a1 = self.group("A1", a)
+        a2 = self.group("A2", a)
+        deep = self.group("Deep", a1)
+        tickets.add_ticket(self.r, "T", actor="u", room="r", group=deep)
+        rows = tickets.list_groups(self.r)
+        self.assertEqual([(g["id"], g["depth"]) for g in rows], [(a, 0), (a1, 1), (deep, 2), (a2, 1), (b, 0)])
+        self.assertEqual([g["ticket_count"] for g in rows], [0, 0, 1, 0, 0])
+        with self.assertRaises(KeyError):
+            self.group("X", "g-999")
+        with self.assertRaises(KeyError):
+            tickets.update_group(self.r, a, parent="g-999")
+        for parent in (a, a1, deep):
+            with self.assertRaisesRegex(ValueError, "under itself"):
+                tickets.update_group(self.r, a, parent=parent)
+        self.assertEqual(tickets.update_group(self.r, a1, parent="")["parent"], "")
+        self.assertEqual(tickets.update_group(self.r, a, parent=deep)["parent"], deep)
+
+    def test_deleting_a_group_keeps_what_is_inside(self):
+        top = self.group("Top")
+        middle = self.group("Middle", top)
+        low = self.group("Low", middle)
+        art = artifacts.add_graph(self.r, "G", "diagram", "A -> B", actor="u", group=middle)
+        with self.assertRaises(ValueError):
+            tickets.delete_group(self.r, middle)
+        tickets.delete_group(self.r, middle, move_to=top)
+        self.assertEqual({g["id"]: g["parent"] for g in tickets.list_groups(self.r)}, {top: "", low: top})
+        self.assertEqual(artifacts.get_artifact(self.r, art["id"])["group"], top)
+
+
+class TestArtifacts(FakeRedisCase):
+    def test_graphs(self):
+        gid = tickets.add_group(self.r, "G", description="d")["id"]
+        version = tickets.version(self.r)
+        art = artifacts.add_graph(self.r, "Week", "bar", 'Day,Open,Done\nMon,"1,200",2\nTue,,-3.5\n', actor="u", group=gid, room="r")
+        self.assertGreater(tickets.version(self.r), version)
+        self.assertEqual(art["graph"], {"heading": "Day", "labels": ["Mon", "Tue"], "series": [
+            {"name": "Open", "values": [1200, None]}, {"name": "Done", "values": [2, -3.5]}]})
+        self.assertEqual(tickets.list_groups(self.r)[0]["artifact_count"], 1)
+        self.assertEqual(artifacts.update_artifact(self.r, art["id"], actor="u", kind="line")["kind"], "line")
+        with self.assertRaises(ValueError):
+            artifacts.update_artifact(self.r, art["id"], actor="u", kind="picture")
+        flow = artifacts.update_artifact(self.r, art["id"], actor="u", kind="diagram", data="A -> B -> A: again\nC")
+        self.assertEqual(flow["graph"], {"nodes": ["A", "B", "C"], "edges": [
+            {"from": 0, "to": 1, "label": ""}, {"from": 1, "to": 0, "label": "again"}]})
+        self.assertEqual([len(artifacts.list_artifacts(self.r, **f)) for f in ({}, {"group": gid}, {"room": "x"})], [1, 1, 0])
+        with self.assertRaises(KeyError):
+            artifacts.get_picture(self.r, art["id"])
+        with self.assertRaises(KeyError):
+            artifacts.add_graph(self.r, "G", "diagram", "A", actor="u", group="g-999")
+        artifacts.delete_artifact(self.r, art["id"])
+        with self.assertRaises(KeyError):
+            artifacts.delete_artifact(self.r, art["id"])
+
+    def test_bad_graph_data_is_refused(self):
+        wide = ",".join(f"s{i}" for i in range(artifacts.MAX_SERIES + 1))
+        for kind, data in (("bar", ""), ("bar", "Day,N"), ("bar", "Day\nMon"), ("bar", "Day,N\nMon,x"), ("bar", "Day,N\nMon,nan"),
+                           ("bar", "Day,N\nMon,1,2"), ("line", "Day,N\nMon,"), ("line", f"Day,{wide}\nMon,1"),
+                           ("line", "Day,N\n" + "a,1\n" * (artifacts.MAX_ROWS + 1)), ("diagram", "A ->"), ("diagram", " \n"),
+                           ("diagram", "\n".join(f"n{i}" for i in range(artifacts.MAX_NODES + 1))), ("pie", "Day,N\nMon,1")):
+            with self.assertRaises(ValueError, msg=(kind, data[:30])):
+                artifacts.add_graph(self.r, "G", kind, data, actor="u")
+        self.assertEqual(artifacts.list_artifacts(self.r), [])
+
+    def test_pictures(self):
+        for raw, kind in ((PNG, "png"), (b"\xff\xd8\xff\xe0", "jpeg"), (b"GIF89a..", "gif"), (b"RIFF1234WEBPVP8 ", "webp")):
+            art = artifacts.add_picture(self.r, "P", raw, actor="u")
+            self.assertEqual((art["type"], art["size"]), (f"image/{kind}", len(raw)))
+            self.assertEqual(artifacts.get_picture(self.r, art["id"]), (f"image/{kind}", raw))
+        for bad in (b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"", "not base64!", None,
+                    PNG + b"\0" * artifacts.MAX_PICTURE_BYTES):
+            with self.assertRaises(ValueError):
+                artifacts.add_picture(self.r, "P", bad, actor="u")
+        self.assertEqual(artifacts.update_artifact(self.r, art["id"], actor="u", caption="c")["caption"], "c")
+        with self.assertRaises(ValueError):
+            artifacts.update_artifact(self.r, art["id"], actor="u", data="A,B\nx,1")
+        artifacts.delete_artifact(self.r, art["id"])
+        self.assertIsNone(self.r.get(artifacts.k_picture(art["id"])))
 
 
 if __name__ == "__main__":
