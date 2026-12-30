@@ -64,6 +64,7 @@ def member(r, room: str, agent: str, info: dict, groups, present: bool) -> dict:
         "harness": text("harness"),
         "model": text("model"),
         "state": store.shown_state(info.get("state"), present),
+        "state_at": text("state_at"),
         "doing": text("doing"),
         "present": present,
         "groups": sorted(groups),

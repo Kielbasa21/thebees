@@ -77,7 +77,7 @@ const rooms = ['runtime', 'live-web'].map((room, i) => ({
     agent, role: j ? 'worker' : 'coordinator', track: 'Implementation', harness: 'codex', model: 'GPT-6',
     state: ['working', 'blocked', 'working', 'waiting'][j],
     doing: ['Reviewing changes', 'Needs a decision on retention', 'Running tests', 'Waiting for review'][j],
-    present: true, groups: [], turns: 12, tokens_in: 18400, tokens_out: 3120, tokens_cached: 10000,
+    state_at: ago([95, 12, 34, 3][j] + i), present: true, groups: [], turns: 12, tokens_in: 18400, tokens_out: 3120, tokens_cached: 10000,
     cost_usd: 1.05, cost_estimated: true, verified: false, failure_reason: ''
   })).concat({
     agent: 'birch', role: 'worker', track: 'Implementation', harness: 'codex', model: 'GPT-6', state: 'retired',

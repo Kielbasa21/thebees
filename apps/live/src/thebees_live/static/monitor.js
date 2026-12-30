@@ -121,9 +121,42 @@ function machineView() {
   }
   return node
 }
+// Every agent in every room, by what it does now. The rest of an agent's record is on Resources.
+function agentRows(node, agents, none) {
+  list(node, agents.map(({ room, agent, role, track, doing, model, harness, state, state_at }) =>
+    ({ room, agent, role, model: model || harness, state, task: track || doing || 'No task given', doing: track && doing,
+      when: state_at ? minutes(state_at) : '' })), a => a.room + '/' + a.agent, ({ room, agent }) =>
+    changed(button('', () => openWorker(room, agent), 'linked agent'), a => [
+      row(el('span', a.state === 'blocked' ? 'alert' : 'tag', a.state === 'blocked' ? 'blocked' : a.role), muted(a.when)),
+      el('b', '', a.task), a.doing, el('span', '', a.model), muted(a.agent + ' · ' + a.room)
+    ].filter(Boolean)), none)
+}
+function agentPanel() {
+  const heading = el('h3')
+  const working = el('div')
+  const idle = el('div')
+  const toggle = collapsible('agents.waiting', idle, false)
+  const node = el('div', 'agents', heading, working, el('h3', '', toggle), idle)
+  node.update = () => {
+    const agents = state.resources.rooms.flatMap(r => r.members.map(m => ({ ...m, room: r.room })))
+      .sort((a, b) => a.state_at < b.state_at ? -1 : a.state_at > b.state_at ? 1 : 0)
+    const busy = agents.filter(a => a.state === 'working')
+    const rest = agents.filter(a => a.state === 'waiting' || a.state === 'blocked')
+    heading.textContent = 'Agents at work · ' + busy.length
+    toggle.textContent = 'Waiting or blocked · ' + rest.length
+    agentRows(working, busy, 'No agents are working')
+    agentRows(idle, rest, 'No agents are waiting')
+  }
+  return node
+}
 export function machines() {
-  const view = el('div', 'monitor')
-  view.update = () => list(view, state.machines, m => m.id, machineView, 'No machines reporting')
+  const all = el('div', 'monitor')
+  const agents = agentPanel()
+  const view = el('div', 'machines', el('div', 'pane', all), agents)
+  view.update = () => {
+    list(all, state.machines, m => m.id, machineView, 'No machines reporting')
+    agents.update()
+  }
   return view
 }
 
