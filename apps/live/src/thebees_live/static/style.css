@@ -173,7 +173,10 @@ form button { margin-right: 6px }
 #error { position: fixed; bottom: 18px; right: 16px; max-width: 90vw; padding: 12px; background: #842632; color: white; border-radius: 6px }
 #error button { color: var(--ink); margin-left: 10px }
 .planning { grid-template-columns: clamp(210px,21vw,320px) 1fr }
-.plan > div + div button { display: block; text-align: left; width: 100%; padding: 5px 10px 5px calc(var(--depth, 0) * 13px + 38px); font-weight: 400 }
+.plan > div + div button { display: flex; align-items: baseline; gap: 8px; text-align: left; width: 100%; padding: 5px 10px 5px calc(var(--depth, 0) * 13px + 38px); font-weight: 400 }
+.plan > div + div code { flex: none; margin-left: auto; font-size: 11px }
+.conversation > .row > code, .overview .toolbar code { flex: none; color: var(--dim) }
+.ref { color: var(--focus) }
 .room-picker { padding: 0 5px 16px }
 .about { padding: 8px 15px; border-bottom: 1px solid var(--line) }
 .overview { height: 100%; overflow: auto; padding: 5px 24px 24px }

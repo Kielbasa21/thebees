@@ -2,6 +2,7 @@ import { el, button, input, select, form, row, muted, list, changed, time } from
 import { act, panel, closePanel, report } from './app.js'
 import { groupOptions, roomNames } from './groups.js'
 import { chart } from './charts.js'
+import { linked } from './links.js'
 
 const MAX_PICTURE = 4 * 1024 * 1024
 const kinds = [['bar', 'Bar graph'], ['line', 'Line graph'], ['diagram', 'Diagram']]
@@ -105,7 +106,7 @@ function visual({ id }) {
       content.title = 'Open full size'
     } else content = chart(item.kind, item.graph, title)
     return [row(el('b', '', title), button('···', () => visualEditor(picture, item), 'plain', 'Edit ' + title)), content,
-      ...caption ? [el('figcaption', 'muted', caption)] : []]
+      ...caption ? [el('figcaption', 'muted', ...linked(caption))] : []]
   })
 }
 

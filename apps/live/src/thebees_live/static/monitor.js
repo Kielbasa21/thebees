@@ -1,5 +1,6 @@
 import { state, detail, panel, act } from './app.js'
 import { el, input, button, row, muted, form, list, changed, money, time, select, options } from './ui.js'
+import { linked, showLinked } from './links.js'
 
 function stat(label, value, cls = '') {
   return el('div', 'stat ' + cls, muted(label), el('strong', '', value ?? '—'))
@@ -37,7 +38,7 @@ function jobRows(node, jobs, none) {
     const title = el('span', '', j.title)
     title.title = j.folder
     return [el('b', { failed: 'danger', lost: 'danger', running: 'ok' }[j.state] || '', j.state), muted(j.kind), title,
-      muted([j.room, j.agent, j.ticket].filter(Boolean).join(' · ') || '—'),
+      el('span', 'muted', ...linked([j.room, j.agent, j.ticket].filter(Boolean).join(' · ') || '—')),
       muted((j.place ? 'no. ' + j.place + ' · ' : '') + j.when),
       ...[j.blocks && el('span', 'note', j.blocks), j.waits && el('span', 'note muted', j.waits)].filter(Boolean)]
   }), none)
@@ -131,7 +132,7 @@ function posts(node, data) {
     row(el('b', ['question', 'blocked'].includes(p.kind) ? 'alert' : 'tag', p.kind),
       el('code', '', p.from + ' → ' + p.to), muted(time(p.ts_ms))),
     muted([p.topic, p.status, p.cc?.length ? 'cc ' + p.cc : ''].filter(Boolean).join(' · ')),
-    el('p', '', p.body)
+    el('p', '', ...linked(p.body))
   ]), 'No posts yet')
 }
 
@@ -167,7 +168,7 @@ function openWorker(room, agent) {
     if (!node.childElementCount) node.append(el('h3', '', 'Log tail'), log, el('h3', '', 'Notes'), notes,
       el('h3', '', 'Posts'), feed)
     log.textContent = data.log_tail.join('\n') || 'No log available'
-    notes.textContent = data.notes || 'No notes'
+    showLinked(notes, data.notes || 'No notes')
     posts(feed, data.posts)
   })
   panel(agent + ' / ' + room, worker)

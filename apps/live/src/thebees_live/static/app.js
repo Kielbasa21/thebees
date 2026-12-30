@@ -1,6 +1,7 @@
 import { el, row, button, empty } from './ui.js'
-import { board, planning } from './work.js'
+import { board, planning, openItem } from './work.js'
 import { machines, resources } from './monitor.js'
+import { isId } from './links.js'
 
 const main = document.querySelector('main')
 const dialog = document.querySelector('dialog')
@@ -105,6 +106,13 @@ export function drag(id) {
 export function redraw() {
   if (!state || dragging) return
   const tab = location.hash.slice(1)
+  if (isId(tab)) {
+    // The address of a chat or a ticket: show its tab, then open it.
+    history.replaceState(null, '', '#' + (tab.startsWith('PLAN') ? 'planning' : current || 'board'))
+    redraw()
+    openItem(tab)
+    return
+  }
   const name = Object.hasOwn(views, tab) ? tab : 'board'
   if (current !== name) {
     closePanel()
