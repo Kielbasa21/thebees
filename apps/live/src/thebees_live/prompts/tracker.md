@@ -21,7 +21,8 @@ For each digest:
    hopes to achieve. When a post says the work has to wait for another ticket, record it with `--depends-on BEE-1,BEE-2`,
    which replaces the ticket's current list. Never guess a dependency.
 4. Give the ticket the group whose description covers its work, with `--group` and the group's id (`g-1`). Read the
-   descriptions each time, as they change. When none clearly fits, leave the ticket ungrouped. Never make a group,
+   descriptions each time, as they change. Groups can sit inside others (`parent`): prefer the deepest one that covers
+   the work. When none clearly fits, leave the ticket ungrouped. Never make a group,
    and never change a group the ticket already has.
 5. Move status only on evidence in a post: work started is in_progress, a done report or a review request is
    review, a passing verdict, a confirmed merge or an acceptance is done. An acceptance is a post from whoever gave

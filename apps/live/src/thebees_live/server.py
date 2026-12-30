@@ -16,13 +16,13 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from thebees import jobs, spawn, store, tickets
+from thebees import artifacts, jobs, spawn, store, tickets
 from thebees_live import machines, resources
 from thebees_live.assistants import ACTOR, SEATS, Assistants, SpawnFailed
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8765
-MAX_POST_BYTES = 256 * 1024
+MAX_POST_BYTES = artifacts.MAX_PICTURE_BYTES * 4 // 3 + 256 * 1024  # a picture arrives as base64
 SSE_INTERVAL_S = 1.0
 TRACKER_INTERVAL_S = 2.0
 MACHINES_TTL_S = 5.0
@@ -104,7 +104,7 @@ class Runtime:
             self._machines = (time.monotonic(), machines.collect())
         state = {
             "ok": True, "version": 0, "ts_ms": int(time.time() * 1000), "redis_available": False, "redis_error": "",
-            "groups": [], "tickets": [], "chats": [], "machines": self._machines[1],
+            "groups": [], "tickets": [], "chats": [], "artifacts": [], "machines": self._machines[1],
             "assistants": [], "resources": resources.empty(),
             "settings": {"tracker_enabled": False, "tracked_rooms": [], "desk_room": tickets.DEFAULT_DESK_ROOM},
         }
@@ -118,6 +118,7 @@ class Runtime:
                     "groups": tickets.list_groups(r),
                     "tickets": tickets.list_tickets(r),
                     "chats": tickets.list_chats(r),
+                    "artifacts": artifacts.list_artifacts(r),
                 })
             settings = tickets.get_settings(r)
             live = {
@@ -201,12 +202,12 @@ class Runtime:
             self.invalidate()
 
     def _do_group_add(self, r, args):
-        _check(args, "name", "color", "description")
+        _check(args, "name", "color", "description", "parent")
         name, description = args.pop("name", ""), args.pop("description", "")
         return {"group": tickets.add_group(r, name, description=description, actor=ACTOR, **args)}
 
     def _do_group_update(self, r, args):
-        _check(args, "id", "name", "color", "description")
+        _check(args, "id", "name", "color", "description", "parent")
         return {"group": tickets.update_group(r, _text(args, "id"), **{k: v for k, v in args.items() if k != "id"})}
 
     def _do_group_delete(self, r, args):
@@ -299,6 +300,23 @@ class Runtime:
         self.assistants.ensure(r, self._assistant(args))
         return {}
 
+    def _do_artifact_add(self, r, args):
+        _check(args, "title", "kind", "group", "room", "caption", "data", "picture")
+        title, kind, data = args.pop("title", ""), args.pop("kind", ""), args.pop("data", "")
+        picture = args.pop("picture", "")
+        if kind == "picture":
+            return {"artifact": artifacts.add_picture(r, title, picture, actor=ACTOR, **args)}
+        return {"artifact": artifacts.add_graph(r, title, kind, data, actor=ACTOR, **args)}
+
+    def _do_artifact_update(self, r, args):
+        _check(args, "id", "fields")
+        fields = _fields(args, "title", "caption", "group", "room", "kind", "data")
+        return {"artifact": artifacts.update_artifact(r, _text(args, "id"), actor=ACTOR, **fields)}
+
+    def _do_artifact_delete(self, r, args):
+        _check(args, "id")
+        return artifacts.delete_artifact(r, _text(args, "id"))
+
     def _do_assistant_stop(self, r, args):
         self.assistants.stop(r, self._assistant(args))
         return {}
@@ -342,17 +360,17 @@ class Handler(BaseHTTPRequestHandler):
     def runtime(self) -> Runtime:
         return self.server.runtime  # type: ignore[attr-defined]
 
-    def _head(self, status: int, content_type: str) -> None:
+    def _head(self, status: int, content_type: str, cache: str = "no-store") -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", CSP)
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
-        self._head(status, content_type)
+    def _send(self, status: int, body: bytes, content_type: str, cache: str = "no-store") -> None:
+        self._head(status, content_type, cache)
         self.send_header("Content-Length", str(len(body)))
         if status >= 400:
             # The request body may be unread, so the connection cannot be reused.
@@ -396,6 +414,20 @@ class Handler(BaseHTTPRequestHandler):
         content_type = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
         self._send(200, body, content_type)
 
+    def _picture(self, artifact_id: str) -> None:
+        found = {}
+
+        def read(r):
+            found["type"], found["body"] = artifacts.get_picture(r, artifact_id)
+            return {}
+
+        status, answer = self.runtime.respond(read)
+        if status != 200:
+            self._json(status, answer)
+            return
+        # An id is never used again and its picture never changes.
+        self._send(200, found["body"], found["type"], "private, max-age=86400")
+
     def _events(self) -> None:
         self._head(200, "text/event-stream; charset=utf-8")
         self.send_header("Connection", "close")
@@ -418,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, self.runtime.current()[2], "application/json; charset=utf-8")
         elif parsed.path == "/api/events":
             self._events()
+        elif parsed.path == "/api/picture":
+            self._picture((urllib.parse.parse_qs(parsed.query).get("id") or [""])[0])
         elif parsed.path.startswith("/api/"):
             query = urllib.parse.parse_qs(parsed.query)
             self._json(*self.runtime.respond(self.runtime.read, parsed.path, query))

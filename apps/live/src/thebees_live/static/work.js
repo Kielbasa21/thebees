@@ -2,11 +2,12 @@ import { el, button, input, select, options, form, row, muted, dot, list, change
   time, money, statuses, priorities, colors } from './ui.js'
 import { state, act, panel, closePanel, detail, dragging, drag, redraw } from './app.js'
 import { collapsible, openRoom } from './monitor.js'
+import { ungrouped, findGroup, lineage, family, groupOptions, parentOptions, roomNames,
+  isFolded, isShown, reveal, foldButton } from './groups.js'
+import { gallery, visualEditor } from './visuals.js'
 
 const byId = item => item.id
-const groupOptions = groups => [['', 'Ungrouped'], ...groups.map(g => [g.id, g.name])]
 const title = name => name[0].toUpperCase() + name.slice(1)
-const ungrouped = { id: '', name: 'Ungrouped', description: 'Work that no group covers yet.' }
 let group = null
 // `room` is the reader's choice; `shown` is the room on screen, which differs when that choice has gone away.
 const plan = { room: null, shown: '', group: null, chat: null }
@@ -20,12 +21,6 @@ try {
   const saved = JSON.parse(localStorage.getItem('thebees.board'))
   if (Array.isArray(saved)) uncounted = saved
 } catch { /* Storage is blocked or damaged: count every status. */ }
-
-function roomNames() {
-  const names = [...state.resources.rooms.map(r => r.room).filter(name => name !== state.settings.desk_room),
-    ...state.settings.tracked_rooms, ...state.tickets.map(t => t.room), ...state.chats.map(c => c.room)]
-  return [...new Set(names)].filter(Boolean).sort()
-}
 
 const inOrder = (a, b) => a.step - b.step || a.rank - b.rank
 
@@ -94,9 +89,12 @@ function editor(type, item = {}, defaults = {}) {
     labels.push(el('label', wide ? 'wide' : '', label, control))
   }
   field(isGroup ? 'name' : 'title')
-  if (isGroup) field('color', colors)
+  if (isGroup) {
+    field('parent', parentOptions(id), 'Inside')
+    field('color', colors)
+  }
   if (!isGroup) {
-    field('group', groupOptions(state.groups))
+    field('group', groupOptions())
     if (!ticket) field('room', [['', 'No room'], ...roomNames()])
     if (ticket || item.id) field('status', ticket ? Object.entries(statuses) : ['open', 'planned', 'done'])
   }
@@ -137,9 +135,9 @@ function editor(type, item = {}, defaults = {}) {
   if (!id) return
   const remove = button('Delete ' + type, async () => {
     let prompt = 'Delete ' + (item.name || item.title) + '?'
-    if (isGroup) prompt += ' Contents will move to Ungrouped.'
+    if (isGroup) prompt += ' Contents will move to ' + (findGroup(item.parent) || ungrouped).name + '.'
     if (type === 'chat') prompt += ' Linked tickets will be unlinked.'
-    if (confirm(prompt) && await act(type + '_delete', isGroup ? { id, move_to: '' } : { id })) {
+    if (confirm(prompt) && await act(type + '_delete', isGroup ? { id, move_to: item.parent } : { id })) {
       if (body.isConnected) closePanel()
     }
   }, 'danger')
@@ -167,7 +165,7 @@ function editor(type, item = {}, defaults = {}) {
       for (const [key, field] of Object.entries(fields)) {
         if (field.contains(document.activeElement) || field.value !== initial[key]) continue
         const value = String(ticket[key])
-        if (key === 'group') options(field, groupOptions(state.groups), ticket.group)
+        if (key === 'group') options(field, groupOptions(), ticket.group)
         else if (key === 'chat') options(field, chatOptions(), ticket.chat)
         else if (key === 'room') options(field, [['', 'No room'], ...roomNames()], ticket.room)
         else if (field.value !== value) field.value = value
@@ -276,10 +274,18 @@ function ticketCard(ticket) {
 function groupLine(id, click) {
   const choose = button('', click, 'plain')
   const line = el('div', 'group', choose)
-  if (id) line.append(button('···', () => editor('group', state.groups.find(g => g.id === id)), 'plain', 'Edit group'))
-  line.update = (g, count, selected) => {
+  const folder = id && foldButton(id)
+  if (id) {
+    line.prepend(folder)
+    line.append(button('···', () => editor('group', findGroup(id)), 'plain', 'Edit group'))
+  }
+  line.update = (g, count, selected, foldable) => {
     choose.title = [g.name, g.description].filter(Boolean).join(' · ')
-    if (id) line.lastChild.setAttribute('aria-label', 'Edit group ' + g.name)
+    if (id) {
+      folder.update(g.name, foldable)
+      line.lastChild.setAttribute('aria-label', 'Edit group ' + g.name)
+      line.style.setProperty('--depth', g.depth)
+    }
     choose.replaceChildren(dot(g.color), el('span', '', g.name), muted(count))
     if (g.description) choose.append(el('small', '', g.description))
     choose.setAttribute('aria-pressed', String(selected))
@@ -394,10 +400,10 @@ export function board() {
     if (group && !categories.has(group)) group = null
     const all = [{ id: null, name: 'All tickets' }, ungrouped, ...state.groups]
     const current = all.find(g => g.id === group)
-    heading.textContent = current.name
+    heading.textContent = lineage(group).map(g => g.name).join(' › ') || current.name
     about.textContent = current.description || ''
     about.hidden = !current.description
-    list(groups, all, byId, ({ id }) => {
+    list(groups, all.filter(g => isShown(g.id)), byId, ({ id }) => {
       const line = groupLine(id, () => {
         group = id
         view.update()
@@ -407,15 +413,19 @@ export function board() {
         return ['ticket_update', { id: dragging, fields: { group: id } }]
       })
       const { update } = line
-      line.update = g => update(g, state.tickets.filter(t => !uncounted.includes(t.status)
-        && (id === null || t.group === id)).length, group === id)
+      line.update = g => {
+        const ids = family(id)
+        update(g, state.tickets.filter(t => !uncounted.includes(t.status) && (id === null || ids.has(t.group))).length,
+          group === id, ids.size > 1)
+      }
       return line
     })
     tracker.update()
     options(owner, [['', 'All assignees'], ['*', 'Unassigned'],
       ...new Set(state.tickets.map(t => t.assignee).filter(Boolean))])
     const text = search.value.toLowerCase()
-    const tickets = state.tickets.filter(t => (group === null || t.group === group)
+    const within = family(group)
+    const tickets = state.tickets.filter(t => (group === null || within.has(t.group))
       && (!owner.value || (t.assignee || '*') === owner.value)
       && (!priority.value || t.priority === priority.value)
       && [t.title, t.id, t.description, t.room, t.goal, t.outcome].join(' ').toLowerCase().includes(text))
@@ -481,19 +491,42 @@ function chatView(id) {
   return node
 }
 
+const amount = (n, word) => n + ' ' + word + (n === 1 ? '' : 's')
+
 function groupView(id) {
+  const above = el('nav', 'above')
+  above.setAttribute('aria-label', 'Parent groups')
   const heading = el('h1')
   const about = el('p', 'muted')
+  const visuals = gallery()
+  const subgroups = el('div', 'subgroups')
+  const inside = el('h3', '', 'Subgroups')
   const chats = el('div')
   const tickets = el('div')
   const defaults = () => ({ room: plan.shown, group: id })
-  const actions = [button('+ Chat', () => editor('chat', {}, defaults())),
+  const actions = [button('+ Picture', () => visualEditor(true, {}, defaults())),
+    button('+ Graph', () => visualEditor(false, {}, defaults())),
+    ...id ? [button('+ Subgroup', () => editor('group', {}, { parent: id, color: findGroup(id).color }))] : [],
+    button('+ Chat', () => editor('chat', {}, defaults())),
     button('+ Ticket', () => editor('ticket', {}, { ...defaults(), priority: 'medium' }), 'primary')]
-  const node = el('div', 'overview', el('div', 'toolbar', heading, ...actions), about,
-    el('h3', '', 'Planning chats'), chats, el('h3', '', 'Tickets'), tickets)
+  const node = el('div', 'overview', above, el('div', 'toolbar', heading, ...actions), about, visuals,
+    inside, subgroups, el('h3', '', 'Planning chats'), chats, el('h3', '', 'Tickets'), tickets)
   node.update = g => {
+    const parents = lineage(id).slice(0, -1)
+    above.hidden = !parents.length
+    list(above, parents, byId, ({ id }) => {
+      const open = button('', () => openPlan({ group: id }), 'plain')
+      open.update = parent => open.textContent = parent.name
+      return open
+    })
     heading.textContent = g.name
     about.textContent = g.description
+    visuals.update(g.artifacts)
+    inside.hidden = !g.children.length
+    list(subgroups, g.children, byId, ({ id }) => changed(button('', () => openPlan({ group: id }), 'subgroup'), c => [
+      row(dot(c.color), el('b', '', c.name)), c.description,
+      muted([amount(c.total.tickets, 'ticket'), amount(c.total.chats, 'chat'), amount(c.total.artifacts, 'visual')].join(' · '))
+    ]))
     list(chats, g.chats, byId, ({ id }) => changed(button('', () => openPlan({ chat: id }), 'linked'), c => [
       row(el('b', '', c.title), muted(c.status + ' · ' + c.message_count + ' messages')), c.summary
     ]), 'No chats in this group')
@@ -504,7 +537,39 @@ function groupView(id) {
 
 function openPlan(choice) {
   Object.assign(plan, { group: null, chat: null }, choice)
+  if (plan.chat) reveal(state.chats.find(c => c.id === plan.chat).group)
+  else if (plan.group) reveal(findGroup(plan.group).parent)
   redraw()
+}
+
+// The groups to show for a room, each with its own contents in the room and the totals of everything under it.
+// A group with nothing in any room shows in all of them, so that it can be filled.
+function groupsIn(room) {
+  const parts = { tickets: state.tickets, chats: state.chats, artifacts: state.artifacts }
+  const groups = [...state.groups, ungrouped].map(g => {
+    const node = { ...g, children: [], total: {}, used: false }
+    for (const [part, items] of Object.entries(parts)) {
+      const all = items.filter(item => item.group === g.id)
+      node[part] = all.filter(item => item.room === room)
+      node.total[part] = node[part].length
+      node.used ||= all.length > 0
+    }
+    return node
+  })
+  const nodes = new Map(groups.map(g => [g.id, g]))
+  const has = g => Object.values(g.total).some(Boolean)
+  for (const g of [...groups].reverse()) {
+    const parent = g.id && nodes.get(g.parent || null)
+    if (!parent) continue
+    for (const part in parts) parent.total[part] += g.total[part]
+    parent.used ||= g.used
+  }
+  for (const g of groups) {
+    const parent = g.id && nodes.get(g.parent || null)
+    g.shown = !g.id || has(g) || !g.used && (!parent || parent.shown)
+    if (parent && g.shown) parent.children.push(g)
+  }
+  return groups.filter(g => g.shown)
 }
 
 export function planning() {
@@ -524,7 +589,7 @@ export function planning() {
   let chat
   let current
   view.update = () => {
-    const items = [...state.tickets, ...state.chats]
+    const items = [...state.tickets, ...state.chats, ...state.artifacts]
     const choices = roomNames()
     if (!choices.length || items.some(item => !item.room)) choices.push('')
     const room = choices.includes(plan.room) ? plan.room
@@ -532,23 +597,19 @@ export function planning() {
     plan.shown = room
     options(rooms, choices.map(name => [name, name || 'No room']), room)
 
-    const inRoom = item => item.room === room
-    const here = [...state.groups, ungrouped].map(g => ({
-      ...g,
-      tickets: state.tickets.filter(t => inRoom(t) && t.group === g.id),
-      chats: state.chats.filter(c => inRoom(c) && c.group === g.id)
-    })).filter(g => g.tickets.length || g.chats.length || !g.id || !g.ticket_count && !g.chat_count)
-    chat = state.chats.find(c => inRoom(c) && c.id === plan.chat)
+    const here = groupsIn(room)
+    chat = state.chats.find(c => c.room === room && c.id === plan.chat)
     current = here.find(g => g.id === (chat ? chat.group : plan.group))
-      || here.find(g => g.tickets.length || g.chats.length) || here[0]
+      || here.find(g => g.tickets.length || g.chats.length || g.artifacts.length) || here[0]
 
-    list(groups, here, byId, ({ id }) => {
+    list(groups, here.filter(g => isShown(g.id)), byId, ({ id }) => {
       const line = groupLine(id, () => openPlan({ group: id }))
       const chats = el('div')
       const section = el('section', 'plan', line, chats)
       section.update = g => {
-        line.update(g, g.tickets.length, !chat && g.id === current.id)
-        list(chats, g.chats, byId, ({ id }) => {
+        line.update(g, g.total.tickets, !chat && g.id === current.id, g.children.length + g.chats.length > 0)
+        chats.style.setProperty('--depth', g.depth || 0)
+        list(chats, isFolded(id) ? [] : g.chats, byId, ({ id }) => {
           const choose = button('', () => openPlan({ chat: id }), 'plain')
           choose.update = item => {
             choose.textContent = item.title

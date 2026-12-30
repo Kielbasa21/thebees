@@ -12,7 +12,7 @@ export let state
 export let dragging
 let current, live, redisError, refreshId = 0
 
-function report(message) {
+export function report(message) {
   error.hidden = false
   error.replaceChildren(message, button('Dismiss', () => error.hidden = true))
   const container = dialog.open ? dialog : document.body

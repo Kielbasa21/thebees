@@ -152,7 +152,7 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         out = io.StringIO()
         err = io.StringIO()
         with mock.patch.object(store, "connect", return_value=self.r), \
-             mock.patch.object(sys, "stdin", io.StringIO(stdin_text)), \
+             mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin_text.encode()))), \
              contextlib.redirect_stdout(out), \
              contextlib.redirect_stderr(err):
             rc = cli.main(argv)
@@ -293,6 +293,36 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertIn("already waits for", err)
         rc, out, _ = self._run(["ticket", "set", last["id"], "--as", "alice", "--depends-on", "", "--json"])
         self.assertEqual(json.loads(out)["depends_on"], [])
+
+    def test_subgroups_pictures_and_graphs(self):
+        def ok(*argv, stdin_text=""):
+            rc, out, err = self._run([*argv, "--json"], stdin_text=stdin_text)
+            self.assertEqual(rc, 0, err)
+            return json.loads(out)
+
+        top = ok("ticket", "group-add", "Top", "--description", "d")["id"]
+        sub = ok("plan", "group-add", "Sub", "--description", "d", "--parent", top)["id"]
+        self.assertEqual(self._run(["plan", "group-set", top, "--parent", sub])[0], 2)
+        rc, out, _ = self._run(["plan", "groups"])
+        self.assertIn(f"\n  {sub}", out)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "p.png")
+            with open(path, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n1234")
+            picture = ok("plan", "art-add", "P", "--as", "a", "--group", sub, "--room", "r", "--picture", path)
+        self.assertEqual((picture["type"], picture["size"], picture["room"]), ("image/png", 12, "r"))
+        graph = ok("plan", "art-add", "G", "--as", "a", "--group", top, "--bar", "-", stdin_text="Day,N\nMon,1\n")
+        ok("plan", "art-set", graph["id"], "--as", "a", "--kind", "line", "--data", "-", stdin_text="Day,N\nMon,5\n")
+        self.assertEqual(ok("plan", "art-list", "--group", top)[0]["graph"]["series"][0]["values"], [5])
+        self.assertEqual(self._run(["plan", "art-add", "G", "--as", "a", "--line", "-"], stdin_text="x")[0], 2)
+        self.assertEqual(self._run(["plan", "art-add", "G", "--as", "a", "--picture", "/nonexistent.png"])[0], 2)
+
+        os.environ["THEBEES_AGENT"] = "worker-a"
+        self.assertEqual(self._run(["plan", "art-rm", graph["id"]])[0], 2)
+        self.assertEqual(self._run(["plan", "art-set", graph["id"], "--as", "other", "--title", "x"])[0], 2)
+        self.assertEqual(self._run(["plan", "art-set", graph["id"], "--as", "worker-a", "--title", "x"])[0], 0)
+        del os.environ["THEBEES_AGENT"]
+        self.assertEqual(ok("plan", "art-rm", graph["id"]), {"id": graph["id"]})
 
     def test_worker_scope_and_refusals(self):
         rc, out, _ = self._run(["ticket", "group-add", "G", "--description", "d", "--json"])

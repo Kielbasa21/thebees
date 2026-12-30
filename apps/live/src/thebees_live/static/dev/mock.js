@@ -14,8 +14,24 @@ const groups = ['Runtime', 'Dashboard', 'CLI', 'Storage', 'Docs', 'Experiments']
     'Redis keys, scripts, archives and pruning.',
     'Guides and reference pages. Not code comments.',
     'Ideas we may throw away.'
-  ][i], created_at: ago(500)
+  ][i], parent: '', created_at: ago(500)
 }))
+groups.push(...[['Reconnects', 'g-0', 'What a worker does when its connection drops.'], ['Backoff', 'g-6', 'How long to wait between tries.'],
+  ['Charts', 'g-1', 'Graphs and pictures in planning.']].map(([name, parent, description], i) =>
+  ({ name, parent, description, id: 'g-' + (6 + i), color: ['teal', 'blue', 'violet'][i], created_at: ago(400) })))
+const table = (heading, labels, ...series) => ({ heading, labels, series: series.map(([name, ...values]) => ({ name, values })) })
+const artifacts = [
+  { title: 'Reconnects a day', kind: 'line', caption: 'Measured on two Macs over a week.', graph: table('Day', ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+    ['Studio', 12, 18, 9, 22, 31, 8, 6], ['Laptop', 40, 52, 47, null, 66, 58, 49]) },
+  { title: 'Time lost by cause', kind: 'bar', caption: '', graph: table('Cause', ['Laptop asleep', 'Redis restarted', 'Network change', 'Worker crashed while saving its notes'],
+    ['Minutes', 142, 38, 61.5, 12]) },
+  { title: 'Recovery flow', kind: 'diagram', caption: 'What happens after a drop.', graph: {
+    nodes: ['Connection lost', 'Keep drafts', 'Try again', 'Read missed posts', 'Resume work', 'Tell the coordinator'],
+    edges: [[0, 1], [0, 2], [2, 2, 'failed'], [2, 3, 'connected'], [1, 4], [3, 4], [2, 5, 'after 10 tries'], [4, 0]]
+      .map(([from, to, label = '']) => ({ from, to, label })) } },
+  { title: 'Sketch of the new panel', kind: 'picture', caption: 'First idea.', src: 'dev/sketch.svg' },
+  { title: 'Tries before success', kind: 'bar', group: 'g-6', caption: '', graph: table('Tries', ['1', '2', '3+'], ['Before', 20, 34, 61], ['After', 71, 18, 5]) }
+].map((item, i) => ({ ...meta, group: 'g-0', room: 'runtime', data: '', ...item, id: 'art-' + (i + 1) }))
 const titles = [
   'Resume interrupted worker sessions', 'Stream room activity into the board', 'Add filters to the roster command',
   'Prune stale room snapshots', 'Document local setup',
@@ -31,7 +47,7 @@ const titles = [
 const agents = ['atlas', 'nova', 'cedar', 'pixel', '']
 const tickets = Array.from({ length: 48 }, (_, i) => ({
   ...meta, id: 'BEE-' + (118 + i), title: titles[i % titles.length] + (i >= titles.length ? ' · follow-up' : ''),
-  group: i % 11 === 8 ? '' : groups[i % 5].id, status: Object.keys(statuses)[(i + Math.floor(i / 5)) % 5],
+  group: i % 11 === 8 ? '' : i % 10 === 0 ? 'g-6' : i % 20 === 5 ? 'g-7' : groups[i % 5].id, status: Object.keys(statuses)[(i + Math.floor(i / 5)) % 5],
   description: 'Check the behavior in a fresh room and after a reconnect.',
   priority: priorities[(i + 2) % 4], assignee: agents[(i * 3) % 5], rank: i,
   room: i % 2 ? 'live-web' : 'runtime', chat: i < 6 ? 'PLAN-1' : '',
@@ -73,7 +89,7 @@ const assistants = ['tracker', 'planner'].map(name => ({
   tokens_in: 1500, tokens_out: 120, cost_usd: .18, last_error: ''
 }))
 const data = {
-  ok: true, version: 1, ts_ms: now, redis_available: true, redis_error: '', groups, tickets, chats,
+  ok: true, version: 1, ts_ms: now, redis_available: true, redis_error: '', groups, tickets, chats, artifacts,
   settings: { tracker_enabled: true, tracked_rooms: ['runtime'], desk_room: 'live-desk' }, assistants,
   machines: [{ id: 'local', name: 'Studio', model: 'Mac Studio', chip: 'Apple M4 Max', os: 'macOS',
     cores: 16, memory_bytes: 64 * 2 ** 30, memory_used_bytes: 37 * 2 ** 30, load: [4.8, 3.5, 3.2],
@@ -114,12 +130,17 @@ function order() {
   }
 }
 
+const inTree = (parent, depth) => groups.filter(g => g.parent === parent)
+  .flatMap(g => [Object.assign(g, { depth }), ...inTree(g.id, depth + 1)])
+
 export function request(path, params, body) {
   const room = rooms.find(r => r.room === params.room)
   switch (path) {
     case 'state':
       order()
+      data.groups = inTree('', 0)
       for (const g of groups) {
+        g.artifact_count = artifacts.filter(a => a.group === g.id).length
         g.ticket_count = tickets.filter(t => t.group === g.id).length
         g.chat_count = chats.filter(c => c.group === g.id).length
       }
@@ -151,7 +172,7 @@ function mutate({ action, id, ...args }) {
   const n = ++seq
   const at = new Date().toISOString()
   const type = action.slice(0, action.lastIndexOf('_'))
-  const items = { ticket: tickets, group: groups, chat: chats }[type]
+  const items = { ticket: tickets, group: groups, chat: chats, artifact: artifacts }[type]
   const item = items && find(items, id)
   const assistant = assistants.find(a => a.name === args.name)
   const fields = args.fields || args
@@ -188,16 +209,19 @@ function mutate({ action, id, ...args }) {
       tickets.push({ ...meta, id: 'BEE-' + n, rank: n, room: '', chat: '', goal: '', description: '', outcome: '', depends_on: [], ...args })
       return
     default:
+      if (type === 'artifact' && fields.data) fields.graph = table('Label', ['Sample'], ['Value', 1])
+      if (fields.picture) fields.src = 'dev/sketch.svg'
       if (action.endsWith('_add')) {
-        const prefix = { group: 'g-', chat: 'PLAN-' }[type]
+        const prefix = { group: 'g-', chat: 'PLAN-', artifact: 'art-' }[type]
         items.push({ ...meta, id: prefix + n, ...args })
       } else if (action.endsWith('_delete')) {
         items.splice(items.indexOf(item), 1)
         if (type === 'ticket') for (const t of tickets) t.depends_on = t.depends_on.filter(other => other !== id)
-        for (const child of type === 'chat' ? tickets : [...tickets, ...chats]) {
+        for (const child of type === 'chat' ? tickets : [...tickets, ...chats, ...artifacts]) {
           const key = type === 'chat' ? 'chat' : 'group'
-          if (child[key] === id) child[key] = ''
+          if (child[key] === id) child[key] = args.move_to || ''
         }
+        if (type === 'group') for (const g of groups) if (g.parent === id) g.parent = item.parent
       } else Object.assign(item, fields)
   }
   if (type === 'ticket') activity.set(id, [...(activity.get(id) || []),

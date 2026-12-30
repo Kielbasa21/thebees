@@ -17,6 +17,7 @@ from thebees import __version__, store
 from thebees.settings import VIEWS
 
 _LAZY_SUBMODULES = {
+    "artifacts": "thebees.artifacts",
     "blocks": "thebees.blocks",
     "codex_rule": "thebees.codex_rule",
     "local": "thebees.local",
@@ -1551,8 +1552,8 @@ def _check_live_worker(args, action, *, refuses=(), check_actor=False):
 
 def _group_row(g):
     tl = store.terminal_line
-    counts = f"{g['ticket_count']}tkt  {g['chat_count']}chat"
-    row = "  ".join([tl(g["id"]), tl(g["color"]), counts, tl(g["name"])])
+    counts = f"{g['ticket_count']}tkt  {g['chat_count']}chat  {g['artifact_count']}art"
+    row = "  " * g["depth"] + "  ".join([tl(g["id"]), tl(g["color"]), counts, tl(g["name"])])
     return f"{row}: {tl(g['description'])}" if g["description"] else row
 
 
@@ -1563,9 +1564,9 @@ def _group_action(tickets, r, args, action):
         print(json.dumps(rows, ensure_ascii=False) if args.json else "\n".join(map(_group_row, rows)))
     elif action in ("group-add", "group-set"):
         if action == "group-add":
-            g = tickets.add_group(r, args.name, color=args.color, description=args.description)
+            g = tickets.add_group(r, args.name, color=args.color, description=args.description, parent=args.parent)
         else:
-            names = ("name", "color", "description")
+            names = ("name", "color", "description", "parent")
             fields = {k: getattr(args, k) for k in names if getattr(args, k) is not None}
             g = tickets.update_group(r, args.gid, **fields)
         print(json.dumps(g, ensure_ascii=False) if args.json else _group_row(g))
@@ -1575,6 +1576,58 @@ def _group_action(tickets, r, args, action):
         print(json.dumps(res, ensure_ascii=False) if args.json else done)
     else:
         return None
+    return 0
+
+
+def _artifact_row(a):
+    tl = store.terminal_line
+    parts = [tl(a["id"]), tl(a["kind"])]
+    if a["group"]:
+        parts.append(f"[{tl(a['group'])}]")
+    parts.append(tl(a["title"]))
+    row = "  ".join(parts)
+    return f"{row}: {tl(a['caption'])}" if a["caption"] else row
+
+
+def _read_file(path):
+    try:
+        return sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc.strerror}") from exc
+
+
+def _read_graph(path):
+    try:
+        return _read_file(path).decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path} is not UTF-8 text") from exc
+
+
+def _artifact_action(r, args, action):
+    artifacts = _lazy("artifacts")
+    if action == "art-list":
+        rows = artifacts.list_artifacts(r, group=args.group, room=args.plan_room)
+        print(json.dumps(rows, ensure_ascii=False) if args.json else "\n".join(map(_artifact_row, rows)))
+        return 0
+    if action == "art-rm":
+        res = artifacts.delete_artifact(r, args.id)
+        print(json.dumps(res, ensure_ascii=False) if args.json else f"deleted {store.terminal_line(res['id'])}")
+        return 0
+    if action == "art-add":
+        about = {"actor": args.as_agent, "group": args.group, "room": args.plan_room, "caption": args.caption}
+        if args.picture is not None:
+            a = artifacts.add_picture(r, args.title, _read_file(args.picture), **about)
+        else:
+            kind = next(kind for kind in artifacts.GRAPH_KINDS if getattr(args, kind) is not None)
+            a = artifacts.add_graph(r, args.title, kind, _read_graph(getattr(args, kind)), **about)
+    elif action == "art-set":
+        fields = {"title": args.title, "caption": args.caption, "group": args.group, "room": args.plan_room,
+                  "kind": args.kind, "data": None if args.data is None else _read_graph(args.data)}
+        fields = {k: v for k, v in fields.items() if v is not None}
+        a = artifacts.update_artifact(r, args.id, actor=args.as_agent, **fields)
+    else:
+        return None
+    print(json.dumps(a, ensure_ascii=False) if args.json else _artifact_row(a))
     return 0
 
 
@@ -1707,8 +1760,8 @@ def cmd_plan(r, args):
     action = args.plan_action
     if (err := _check_live_worker(
         args, action,
-        refuses=("rm", "group-set", "group-rm"),
-        check_actor=action in ("add", "say", "set"),
+        refuses=("rm", "group-set", "group-rm", "art-rm"),
+        check_actor=action in ("add", "say", "set", "art-add", "art-set"),
     )) is not None:
         return err
     tl = store.terminal_line
@@ -1756,6 +1809,8 @@ def cmd_plan(r, args):
             print(json.dumps(c, ensure_ascii=False) if args.json else _chat_row(c))
             return 0
         if (code := _group_action(tickets, r, args, action)) is not None:
+            return code
+        if (code := _artifact_action(r, args, action)) is not None:
             return code
         if action == "rm":
             res = tickets.delete_chat(r, args.id)
@@ -2096,11 +2151,13 @@ def build_parser():
         p.add_argument("name")
         p.add_argument("--color", default="slate")
         p.add_argument("--description", required=True, help=about)
+        p.add_argument("--parent", default="", help="the group to put it under")
         p = sub.add_parser("group-set", parents=[shared], allow_abbrev=False)
         p.add_argument("gid")
         p.add_argument("--name", default=None)
         p.add_argument("--color", default=None)
         p.add_argument("--description", default=None, help=about)
+        p.add_argument("--parent", default=None, help="the group to put it under (empty moves it to the top level)")
         p = sub.add_parser("group-rm", parents=[shared], allow_abbrev=False)
         p.add_argument("gid")
         p.add_argument("--move-to", dest="move_to", default=None)
@@ -2177,6 +2234,32 @@ def build_parser():
     p.add_argument("--group", default=None)
     p.add_argument("--room", dest="plan_room", default=None)
     _add_group_parsers(pln_sub)
+    p = pln_sub.add_parser("art-list", parents=[shared], allow_abbrev=False, help="pictures and graphs in the groups")
+    p.add_argument("--group", default=None)
+    p.add_argument("--room", dest="plan_room", default=None)
+    p = pln_sub.add_parser("art-add", parents=[shared], allow_abbrev=False, help="add a picture or a graph to a group")
+    p.add_argument("title")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p.add_argument("--group", default="")
+    p.add_argument("--room", dest="plan_room", default="")
+    p.add_argument("--caption", default="", help="what it shows")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--picture", metavar="FILE", help="a PNG, JPEG, GIF or WebP file (- for stdin)")
+    table = "CSV: a line of headings (labels, then each series), then a label and its numbers per line"
+    source.add_argument("--bar", metavar="FILE", help=table)
+    source.add_argument("--line", metavar="FILE", help=table)
+    source.add_argument("--diagram", metavar="FILE", help="boxes and arrows, a line each: A -> B: label")
+    p = pln_sub.add_parser("art-set", parents=[shared], allow_abbrev=False, help="change a picture's text or a graph")
+    p.add_argument("id")
+    p.add_argument("--as", dest="as_agent", required=True)
+    p.add_argument("--title", default=None)
+    p.add_argument("--caption", default=None)
+    p.add_argument("--group", default=None)
+    p.add_argument("--room", dest="plan_room", default=None)
+    p.add_argument("--kind", default=None, help="show a graph as bar, line or diagram")
+    p.add_argument("--data", metavar="FILE", default=None, help="new graph data (- for stdin)")
+    p = pln_sub.add_parser("art-rm", parents=[shared], allow_abbrev=False)
+    p.add_argument("id")
     p = pln_sub.add_parser("rm", parents=[shared], allow_abbrev=False)
     p.add_argument("id")
     options = command("rates", "list model prices per token, lowest first (no Redis needed)")
