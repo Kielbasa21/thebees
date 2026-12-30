@@ -295,7 +295,7 @@ class HTTPTests(LiveCase):
     def test_room_send_and_room_and_worker_views(self):
         store.join_member(self.r, "alpha", "dev", role="worker", track="api", model="m")
         self.r.hset(store.k_member("alpha", "dev"), mapping={
-            "state": "blocked", "cost_usd": "1.5", "tokens_in": "10", "worker_pid": "1",
+            "state": "blocked", "state_at": "2026-01-02T03:04:05+00:00", "cost_usd": "1.5", "tokens_in": "10", "worker_pid": "1",
         })
         self.r.hset(store.k_meta("alpha"), mapping={"title": "Alpha", "goal": "Ship"})
         self.r.hset(store.k_notes("alpha", "dev"), "body", "remember\x1b[31m this")
@@ -315,6 +315,7 @@ class HTTPTests(LiveCase):
         self.assertEqual(room["recent_posts"][-1]["body"], "hi there")
         self.assertEqual(room["recent_posts"][-1]["from"], "web")
         self.assertNotIn("worker_pid", room["members"][0])
+        self.assertEqual(room["members"][0]["state_at"], "2026-01-02T03:04:05+00:00")
 
         _, _, data = self.request("GET", "/api/room?room=alpha")
         self.assertEqual(json.loads(data)["posts"][-1]["kind"], "question")

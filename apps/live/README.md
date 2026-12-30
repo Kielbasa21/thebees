@@ -49,6 +49,10 @@ for how long, the queue in order, and the last 200 that finished. The queue and 
 searched and filtered, ten to a page. A job that blocks others says how many and why, and a waiting job says what it
 waits for. Only titles are shown, never commands.
 
+On the right, the tab lists the agents at work in all rooms, whether or not they run a job: role, task, model, and how
+long each has been working. The task is the agent's `--track` title, or else its `--doing` text. Waiting and blocked
+agents are in a collapsed list below. Click an agent for its log, notes and posts.
+
 ## Access
 
 The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the
