@@ -68,5 +68,7 @@ Both are ordinary thebees workers in the desk room (`live-desk`).
   `verdict`, `blocked` and `msg` posts of the tracked rooms, at most one digest a minute, and it keeps the tickets
   current. Switching it on starts from the newest post, not from old history.
 - **planner** is started from a planning chat ("ask the planner"); its model comes from the thebees config.
+  It files tickets but starts no agents. Once it has finished, the server posts its untaken tickets to the
+  coordinator of their room, once each, and notes that on the ticket. Without a coordinator they wait until one joins.
 
 Their spend shows on the page. Starting them from inside a macOS sandbox fails, as `thebees spawn` does.

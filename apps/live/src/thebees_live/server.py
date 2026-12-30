@@ -163,6 +163,8 @@ class Runtime:
     def run_tracker(self) -> None:
         while not self.stop_event.wait(TRACKER_INTERVAL_S):
             try:
+                if self.assistants.hand_over(self.redis()):
+                    self.invalidate()
                 if self.assistants.tick(self.redis()):
                     self.invalidate()
             except SpawnFailed:
