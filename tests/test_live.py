@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,7 +20,7 @@ import fakeredis
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "apps" / "live" / "src"))
 
-from thebees import jobs, store, tickets  # noqa: E402
+from thebees import builds, jobs, store, tickets  # noqa: E402
 from thebees_live import assistants, machines, resources, server  # noqa: E402
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -69,7 +70,7 @@ class LiveCase(unittest.TestCase):
         return [fields for _, fields in self.r.xrange(store.k_stream("live-desk"))]
 
 
-class HTTPTests(LiveCase):
+class HTTPCase(LiveCase):
     def setUp(self):
         super().setUp()
         static = self.tmp / "static"
@@ -114,6 +115,8 @@ class HTTPTests(LiveCase):
         self.assertEqual(status, 200)
         return json.loads(data)
 
+
+class HTTPTests(HTTPCase):
     def test_static_files_are_served_from_the_root_with_the_token_and_csp(self):
         status, headers, data = self.request("GET", "/")
         self.assertEqual(status, 200)
@@ -606,6 +609,105 @@ class RunTests(LiveCase):
         self.assertEqual(server.run_live(self.args(port=70000)), 2)
         with mock.patch.dict(os.environ, {"THEBEES_AGENT": "dev"}):
             self.assertEqual(server.run_live(self.args()), 2)
+
+
+class BuildTests(HTTPCase):
+    def script(self, text, name="play.sh"):
+        path = self.tmp / name
+        path.write_text("#!/bin/sh\n" + text)
+        path.chmod(0o755)
+        return str(path)
+
+    def send(self, text="exit 0", **more):
+        fields = {"script": self.script(text), "tested": "ran it", **more}
+        return builds.send_build(self.r, "hexgame", "Release", actor="dev-1", release=True, **fields)
+
+    def settle(self, state):
+        for _ in range(200):
+            self.runtime.launcher.tick(self.r)
+            starts = self.state()["starts"]
+            if (starts[0]["state"] if starts else None) == state:
+                return starts[0] if starts else None
+            time.sleep(0.02)
+        self.fail(f"never became {state}: {starts}")
+
+    def job(self, kind):
+        job = jobs.new_job("Full suite", kind, room="dev")
+        jobs.add(self.r, job)
+        job["state"] = "running"
+        jobs.beat(self.r, job)
+        return job
+
+    def test_page_lists_builds_and_games(self):
+        self.send()
+        state = self.state()
+        self.assertEqual([game["id"] for game in state["games"]], ["hexgame", "2d-combat"])
+        self.assertEqual([build["name"] for build in state["builds"]], ["Release"])
+        self.assertEqual(state["starts"], [])
+
+    def test_start_runs_the_script_without_the_thebees_environment(self):
+        os.environ["THEBEES_ROOM"] = "x"
+        self.addCleanup(os.environ.pop, "THEBEES_ROOM", None)
+        build = self.send('pwd > out; env | grep -c "^THEBEES_" >> out; while [ ! -f stop ]; do sleep 0.02; done')
+        self.addCleanup((self.tmp / "stop").touch)
+        self.ok("build_start", id=build["id"], machine="local")
+        self.assertEqual(self.state()["starts"][0]["state"], "running")
+        self.assertEqual(self.action("build_start", id=build["id"], machine="local")[0], 400)
+        self.assertEqual(self.action("build_cancel", id=build["id"])[0], 400)
+        (self.tmp / "stop").touch()
+        self.settle(None)
+        self.assertEqual((self.tmp / "out").read_text().split(), [str(self.tmp.resolve()), "0"])
+
+    def test_start_waits_for_a_test_and_says_why(self):
+        build = self.send("touch ran")
+        for kind in ("test", "measure"):
+            job = self.job(kind)
+            self.ok("build_start", id=build["id"], machine="local")
+            self.runtime.launcher.tick(self.r)
+            start = self.state()["starts"][0]
+            self.assertEqual(start["state"], "waiting")
+            self.assertIn("“Full suite”", start["note"])
+            self.assertFalse((self.tmp / "ran").exists())
+            jobs.finish(self.r, job, "done", 0)
+            self.settle(None)
+            self.assertTrue((self.tmp / "ran").exists())
+            (self.tmp / "ran").unlink()
+
+    def test_a_running_build_job_does_not_hold_a_start(self):
+        build = self.send("touch ran")
+        self.job("build")
+        self.ok("build_start", id=build["id"], machine="local")
+        self.settle(None)
+        self.assertTrue((self.tmp / "ran").exists())
+
+    def test_cancelled_deleted_and_changed_builds_do_not_run(self):
+        build = self.send("touch ran")
+        job = self.job("test")
+        self.ok("build_start", id=build["id"], machine="local")
+        self.ok("build_cancel", id=build["id"])
+        self.assertEqual(self.state()["starts"], [])
+        self.ok("build_start", id=build["id"], machine="local")
+        self.script("touch ran # changed")
+        jobs.finish(self.r, job, "done", 0)
+        self.assertIn("changed after it was tested", self.settle("failed")["note"])
+        status, data = self.action("build_start", id=build["id"], machine="local")
+        self.assertEqual(status, 400, data)
+        build = self.send("touch ran")
+        job = self.job("test")
+        self.ok("build_start", id=build["id"], machine="local")
+        builds.delete_build(self.r, build["id"])
+        jobs.finish(self.r, job, "done", 0)
+        self.assertIn("unknown build", self.settle("failed")["note"])
+        self.assertFalse((self.tmp / "ran").exists())
+
+    def test_refused_starts_and_failure_note(self):
+        build = self.send("echo first; echo no display >&2; exit 3")
+        self.assertEqual(self.action("build_start", id=build["id"], machine="other")[0], 400)
+        self.assertEqual(self.action("build_start", id="build-99", machine="local")[0], 404)
+        notes = builds.send_build(self.r, "2d-combat", "Notes only", actor="tracker")
+        self.assertEqual(self.action("build_start", id=notes["id"], machine="local")[0], 400)
+        self.ok("build_start", id=build["id"], machine="local")
+        self.assertIn("Stopped with code 3: no display", self.settle("failed")["note"])
 
 
 if __name__ == "__main__":

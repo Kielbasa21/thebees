@@ -1,6 +1,7 @@
 import { el, row, button, empty } from './ui.js'
 import { board, planning, openItem } from './work.js'
 import { machines, resources } from './monitor.js'
+import { builds } from './builds.js'
 import { isId } from './links.js'
 
 const main = document.querySelector('main')
@@ -8,7 +9,7 @@ const dialog = document.querySelector('dialog')
 const error = document.querySelector('#error')
 const connection = document.querySelector('#connection')
 const mock = new URLSearchParams(location.search).get('mock') === '1' && import('./dev/mock.js')
-const views = { board, planning, machines, resources }
+const views = { board, planning, builds, machines, resources }
 export let state
 export let dragging
 let current, live, redisError, refreshId = 0

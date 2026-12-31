@@ -93,7 +93,21 @@ const assistants = ['tracker', 'planner'].map(name => ({
   name, agent: name, room: 'live-desk', state: 'waiting', present: true, model: 'haiku', doing: '',
   tokens_in: 1500, tokens_out: 120, cost_usd: .18, last_error: ''
 }))
+const build = (n, game, name, more) => ({ ...meta, id: 'build-' + n, game, name, release: false, script: '/work/' + game + '/play.sh',
+  room: 'runtime', branch: 'main', commit: '22feb72', tested: 'Started it and played one round', features: [], checks: [], questions: [],
+  updated_by: 'dev-1', ...more })
+const builds = [
+  build(1, 'hexgame', 'Release', { release: true, features: ['Water follows the shape of the coast'], checks: ['Rivers that end in a lake'] }),
+  build(2, 'hexgame', 'Stage 4 economy', { branch: 'stage-4-economy', commit: '55dcbad', updated_at: ago(2),
+    features: ['Lords trade goods between their towns', 'Prices react to a shortage, see BEE-120'],
+    checks: ['Trade carts that stop on a bridge', 'The price list after a year of game time'],
+    questions: [{ question: 'Should a lord be able to refuse a trade?', suggestion: 'Yes, when the two are at war.' },
+      { question: 'Is one coin type enough?', suggestion: '' }] }),
+  build(3, '2d-combat', 'New hit reactions', { features: ['Enemies stagger on a heavy hit'] })
+]
 const data = {
+  builds, games: [{ id: 'hexgame', name: 'hexgame' }, { id: '2d-combat', name: '2D Combat' }],
+  starts: [{ build: 'build-1', machine: 'local', state: 'failed', note: 'Stopped with code 1: no such file: libgame.dylib' }],
   ok: true, version: 1, ts_ms: now, redis_available: true, redis_error: '', groups, tickets, chats, artifacts,
   settings: { tracker_enabled: true, tracked_rooms: ['runtime'], desk_room: 'live-desk' }, assistants,
   machines: [{ id: 'local', name: 'Studio', model: 'Mac Studio', chip: 'Apple M4 Max', os: 'macOS',
@@ -208,6 +222,16 @@ function mutate({ action, id, ...args }) {
       peers.forEach((t, i) => t.rank = i)
       break
     }
+    case 'build_start': {
+      const test = data.machines[0].jobs.active.find(j => j.state === 'running' && ['test', 'measure'].includes(j.kind))
+      data.starts = data.starts.filter(s => s.build !== id)
+      data.starts.push({ build: id, machine: args.machine, state: test ? 'waiting' : 'running',
+        note: test ? 'Waiting for “' + test.title + '”: a ' + (test.kind === 'test' ? 'test' : 'measurement') + ' is running on this machine' : 'Started just now' })
+      return
+    }
+    case 'build_cancel':
+      data.starts = data.starts.filter(s => s.build !== id)
+      return
     case 'ticket_comment':
       break
     case 'ticket_add':

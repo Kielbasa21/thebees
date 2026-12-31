@@ -19,6 +19,7 @@ from thebees.settings import VIEWS
 _LAZY_SUBMODULES = {
     "artifacts": "thebees.artifacts",
     "blocks": "thebees.blocks",
+    "builds": "thebees.builds",
     "codex_rule": "thebees.codex_rule",
     "local": "thebees.local",
     "rates": "thebees.rates",
@@ -1756,6 +1757,59 @@ def cmd_job(r, args):
     return 0
 
 
+def _build_row(b):
+    parts = [b["id"], b["game"], b["name"], *(["release"] if b["release"] else []), b["updated_at"]]
+    return store.terminal_line("  ".join(parts + ([] if b["script"] else ["(no start script)"])))
+
+
+def cmd_build(r, args):
+    builds = _lazy("builds")
+    action = args.build_action
+    if (err := _check_live_worker(args, action, refuses=("rm",), check_actor=action == "send")) is not None:
+        return err
+    if action == "send" and args.worker_agent and (args.script is not None or args.tested is not None):
+        print("thebees build send: a worker cannot send a start script; its coordinator tests and sends it", file=sys.stderr)
+        return 2
+    try:
+        if action == "list":
+            rows = builds.list_builds(r, game=args.game)
+            print(json.dumps(rows, ensure_ascii=False) if args.json else "\n".join(map(_build_row, rows)))
+        elif action == "show":
+            b = builds.get_build(r, args.id)
+            if args.json:
+                print(json.dumps(b, ensure_ascii=False))
+                return 0
+            print(_build_row(b))
+            for key in ("room", "branch", "commit", "script", "tested"):
+                if b[key]:
+                    print(store.terminal_line(f"{key}: {b[key]}"))
+            for key in ("features", "checks", "questions"):
+                print(f"{key}:")
+                for one in b[key]:
+                    text = one if key != "questions" else one["question"] + " | Suggestion: " + (one["suggestion"] or "none")
+                    print(store.terminal_line("  - " + text))
+        elif action == "rm":
+            builds.delete_build(r, args.id)
+            print(f"deleted {args.id}")
+        else:
+            fields = {"room": args.build_room, "branch": args.branch, "commit": args.commit, "script": args.script,
+                      "tested": args.tested, "features": args.feature, "checks": args.check, "release": args.release}
+            if args.question is not None:
+                if any(len(one) > 2 for one in args.question):
+                    raise ValueError("--question takes the question and one suggestion, each in quotes")
+                fields["questions"] = [(*one, "")[:2] for one in args.question]
+            b = builds.send_build(r, args.game, args.name, actor=args.as_agent,
+                                  **{k: v for k, v in fields.items() if v is not None})
+            print(json.dumps(b, ensure_ascii=False) if args.json else f"sent {b['id']}")
+    except ValueError as e:
+        print(f"thebees build {action}: {e}", file=sys.stderr)
+        return 2
+    except KeyError as e:
+        print(f"thebees build {action}: {e.args[0]}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_plan(r, args):
     tickets = _lazy("tickets")
     action = args.plan_action
@@ -2142,6 +2196,30 @@ def build_parser():
     p.add_argument("--ticket", default=None, help="the ticket it belongs to")
     job_sub.add_parser("list", parents=[shared], allow_abbrev=False, help="running, waiting and recent jobs on this machine")
 
+    bld = commands.add_parser("build", parents=[shared], help="offer tested game builds on the live page (no room needed)", allow_abbrev=False)
+    bld_sub = bld.add_subparsers(dest="build_action", required=True)
+    p = bld_sub.add_parser("list", parents=[shared], allow_abbrev=False)
+    p.add_argument("--game", default=None)
+    for action in ("show", "rm"):
+        p = bld_sub.add_parser(action, parents=[shared], allow_abbrev=False)
+        p.add_argument("id")
+    p = bld_sub.add_parser("send", parents=[shared], allow_abbrev=False,
+                           help="add a build, or update the game's build of that name; options left out keep their value")
+    p.add_argument("--as", dest="as_agent", type=store.ident, required=True)
+    p.add_argument("--game", required=True, help="hexgame or 2d-combat")
+    p.add_argument("--name", required=True, help="the build's name; sending the same name again updates it")
+    p.add_argument("--release", action="store_true", default=None, help="this is the game's release build; each game has one")
+    p.add_argument("--script", default=None, help="absolute path of the executable that starts the build, run without arguments; "
+                                                  "send it again after each change to it")
+    p.add_argument("--tested", default=None, help="how you checked that the script starts the build (needed with --script)")
+    p.add_argument("--room", dest="build_room", type=store.room_arg, default=None)
+    p.add_argument("--branch", default=None)
+    p.add_argument("--commit", default=None)
+    p.add_argument("--feature", action="append", default=None, help="something new in it (repeat; replaces the list)")
+    p.add_argument("--check", action="append", default=None, help="something to look for when playing (repeat; replaces the list)")
+    p.add_argument("--question", action="append", nargs="+", default=None, metavar="TEXT",
+                   help='a pending question and your suggestion: --question "Q" "S" (repeat; replaces the list; "" clears it)')
+
     tkt = commands.add_parser("ticket", parents=[shared], help="manage tickets and ticket groups (no room needed)", allow_abbrev=False)
     tkt_sub = tkt.add_subparsers(dest="ticket_action", required=True)
 
@@ -2332,6 +2410,7 @@ DISPATCH = {
     "ticket": cmd_ticket,
     "plan": cmd_plan,
     "job": cmd_job,
+    "build": cmd_build,
     "local": lambda r, args: _lazy("local").cmd_local(r, args),
 }
 
@@ -2366,7 +2445,7 @@ split_tee_command = split_tail_command
 def _uses_room(args):
     if args.cmd in (
         "doctor", "gc", "init", "selfupdate", "self-update", "rates", "ratings",
-        "rooms", "board", "view", "office", "live", "ticket", "plan", "job", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
+        "rooms", "board", "view", "office", "live", "ticket", "plan", "job", "build", "unarchive", "room", "panel-check", "lenses", "mutate", "queens", "run",
     ):
         return False
     if args.cmd == "panel" and getattr(args, "panel_action", None) == "check":
