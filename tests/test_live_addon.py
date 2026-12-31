@@ -16,7 +16,7 @@ from unittest import mock
 
 import fakeredis
 
-from thebees import cli, live_addon, selfupdate, store
+from thebees import builds, cli, live_addon, selfupdate, store
 
 
 class TestLiveAddon(unittest.TestCase):
@@ -355,6 +355,11 @@ class TestTicketAndPlanCLI(unittest.TestCase):
             self.assertEqual([(b["id"], b["release"]) for b in ok("build", "list", "--json")],
                              [(second["id"], True), (first["id"], False)])
             self.assertIn("Suggestion: S", self._run(["build", "show", first["id"]])[1])
+
+            builds.answer_question(self.r, first["id"], "Q", "Do it", actor="web")
+            self.assertIn("Answer: Do it", self._run(["build", "show", first["id"]])[1])
+            ok(*send, "--name", "R", "--question", "")
+            self.assertIn("answered earlier: Q | Answer: Do it", self._run(["build", "show", first["id"]])[1])
 
             os.environ["THEBEES_AGENT"] = "a"
             self.assertEqual(self._run([*send, "--name", "R", *tested])[0], 2)

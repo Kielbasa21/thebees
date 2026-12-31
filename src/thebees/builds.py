@@ -13,6 +13,7 @@ from thebees import tickets as T
 GAMES = {"hexgame": "hexgame", "2d-combat": "2D Combat"}
 MAX_POINTS = 50
 
+_ANSWER = "answer:"
 _LISTS = ("features", "checks", "questions")
 _FIELDS = ("game", "name", "release", "room", "branch", "commit", "script", "tested", *_LISTS)
 
@@ -57,7 +58,7 @@ def _validate(fields: dict) -> dict:
                 raise ValueError(f"a build can have at most {MAX_POINTS} {k}")
             if k == "questions":
                 pairs = [(T._check_text(q, "question").strip(), T._check_text(s, "suggestion").strip()) for q, s in v]
-                v = [{"question": q, "suggestion": s} for q, s in pairs if q]
+                v = [{"question": q, "suggestion": s} for q, s in dict(pairs).items() if q]
             else:
                 v = _points(v, k)
             out[k] = json.dumps(v, ensure_ascii=False)
@@ -75,6 +76,8 @@ def _from_hash(data: dict) -> dict:
     out["release"] = out["release"] == "1"
     for k in _LISTS:
         out[k] = json.loads(out[k] or "[]")
+    # By question, so an answer outlives a resend that drops or rewords its question.
+    out["answers"] = {k[len(_ANSWER):]: json.loads(v) for k, v in data.items() if k.startswith(_ANSWER)}
     return out
 
 
@@ -102,6 +105,24 @@ if fields.release == "1" then
 end
 bump(p)
 return {"ok", id}
+"""
+
+# ARGV: p, bid, question, answer_json ("" clears it)
+_LUA_ANSWER = T._LUA_PREAMBLE + """
+local key, field = ARGV[1] .. ":live:build:" .. ARGV[2], "answer:" .. ARGV[3]
+if redis.call("EXISTS", key) == 0 then return {"not_found", "unknown build: " .. ARGV[2]} end
+if ARGV[4] == "" then
+  redis.call("HDEL", key, field)
+else
+  local asked = redis.call("HEXISTS", key, field) == 1
+  for _, one in ipairs(cjson.decode(redis.call("HGET", key, "questions") or "[]")) do
+    asked = asked or one.question == ARGV[3]
+  end
+  if not asked then return {"not_found", "this build no longer has that question"} end
+  redis.call("HSET", key, field, ARGV[4])
+end
+bump(ARGV[1])
+return {"ok", ARGV[2]}
 """
 
 # ARGV: p, bid
@@ -139,6 +160,15 @@ def get_build(r, bid) -> dict:
     if not h:
         raise KeyError(f"unknown build: {clean}")
     return _from_hash(h)
+
+
+def answer_question(r, bid, question, answer, *, actor) -> dict:
+    """Save the answer to one of the build's questions. An empty answer clears it."""
+    question, answer = T._check_text(question, "question", allow_empty=False).strip(), T._check_text(answer, "answer").strip()
+    saved = {"answer": answer, "by": T._check_id(actor, "actor"), "at": store.now_iso()}
+    bid = T._check_id(bid, "build id")
+    T._raise_lua_err(r.eval(_LUA_ANSWER, 0, store.key_prefix(), bid, question, json.dumps(saved) if answer else ""))
+    return get_build(r, bid)
 
 
 def delete_build(r, bid) -> None:

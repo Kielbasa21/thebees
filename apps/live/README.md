@@ -67,6 +67,9 @@ checking that it runs:
 list option replaces its whole list, and `""` clears it. `thebees build list`, `show` and `rm` manage them. The tracker
 adds features, checks and questions it finds in posts, but workers cannot send a script.
 
+Open a build to answer its questions in the page. Answers are kept with the build and nobody is told about them;
+`thebees build show ID` prints them. An answer stays when its question is dropped or reworded later.
+
 Start runs the script on this machine without arguments, in the script's folder, as you. Use a script that stays in the
 foreground until the game closes. If a test or measurement is running there, the build waits and says for which one. A
 script that was changed after it was sent does not start until its coordinator sends it again; files that the script

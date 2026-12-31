@@ -645,6 +645,23 @@ class BuildTests(HTTPCase):
         self.assertEqual([build["name"] for build in state["builds"]], ["Release"])
         self.assertEqual(state["starts"], [])
 
+    def test_answers_are_kept_changed_and_cleared(self):
+        build = self.send(questions=[("Merge?", "Yes"), ("Merge?", "Yes"), ("Scale?", "")])
+        self.assertEqual([one["question"] for one in build["questions"]], ["Merge?", "Scale?"])
+
+        def answer(text, question="Merge?"):
+            return self.ok("build_answer", id=build["id"], question=question, answer=text)["build"]["answers"]
+
+        self.assertEqual(answer(" Later ")["Merge?"]["answer"], "Later")
+        self.assertEqual(answer("Yes")["Merge?"]["by"], "web")
+        self.assertEqual(self.send(questions=[("New?", "")])["answers"]["Merge?"]["answer"], "Yes")
+        self.assertEqual(self.state()["builds"][0]["updated_by"], "dev-1")
+        self.assertEqual(answer("No")["Merge?"]["answer"], "No")
+        self.assertEqual(answer(""), {})
+        for bad in ({"id": build["id"], "question": "Merge?"}, {"id": "build-99", "question": "New?"}):
+            self.assertEqual(self.action("build_answer", answer="x", **bad)[0], 404)
+        self.assertEqual(self.action("build_answer", id=build["id"], question="", answer="x")[0], 400)
+
     def test_start_runs_the_script_without_the_thebees_environment(self):
         os.environ["THEBEES_ROOM"] = "x"
         self.addCleanup(os.environ.pop, "THEBEES_ROOM", None)

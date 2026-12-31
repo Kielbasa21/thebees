@@ -341,6 +341,10 @@ class Runtime:
         self.launcher.start(r, _text(args, "id"), _text(args, "machine"))
         return {}
 
+    def _do_build_answer(self, r, args):
+        _check(args, "id", "question", "answer")
+        return {"build": builds.answer_question(r, _text(args, "id"), _text(args, "question"), _text(args, "answer"), actor=ACTOR)}
+
     def _do_build_cancel(self, r, args):
         self.launcher.cancel(_text(_check(args, "id"), "id"))
         return {}

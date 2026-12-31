@@ -1,28 +1,79 @@
 import { state, act } from './app.js'
 import { collapsible, prefs, remember } from './monitor.js'
-import { el, row, button, input, options, select, list, changed, muted, time } from './ui.js'
+import { el, row, button, input, options, select, form, list, changed, muted, time } from './ui.js'
 import { linked } from './links.js'
 
 const points = (label, items, none, show = linked) => [
   el('h3', '', label), items.length ? el('ul', '', ...items.map(item => el('li', '', ...show(item)))) : muted(none)
 ]
-const question = item => [
-  ...linked(item.question), el('p', 'muted', ...item.suggestion ? ['Suggestion: ', ...linked(item.suggestion)] : ['No suggestion'])
-]
-const details = build => [
+const news = build => [
   ...points('New features', build.features, 'None listed'),
   ...points('Things to look for', build.checks, 'None listed'),
-  ...points('Pending questions', build.questions, 'No pending questions', question),
+  el('h3', '', 'Questions')
+]
+const origin = build => [
   el('p', 'muted origin', ...[
     build.room && 'Room ' + build.room, build.branch && 'Branch ' + build.branch, build.commit && 'Commit ' + build.commit,
     build.tested && 'Tested: ' + build.tested, 'Sent by ' + build.updated_by + ', ' + time(build.updated_at)
   ].filter(Boolean).flatMap((part, i) => i ? [' · ', part] : [part]))
 ]
 
+// The form stays in place while the page updates, so a half-written answer is kept.
+function questionRow(build, { question }) {
+  const suggestion = changed(el('p', 'muted'), text => text ? ['Suggestion: ', ...linked(text)] : ['No suggestion'])
+  const answer = changed(el('p', 'answer'), ({ answer, at }) => [el('b', '', 'Your answer: '), ...linked(answer), ' ', muted(time(at))])
+  const text = input('Your answer', 'textarea')
+  text.setAttribute('aria-label', 'Your answer to: ' + question)
+  let item, editing = false
+  const show = on => {
+    editing = on
+    node.update(item)
+  }
+  const use = button('Use suggestion', () => {
+    text.value = item.suggestion
+    text.focus()
+  })
+  const cancel = button('Cancel', () => {
+    show(false)
+    change.focus()
+  })
+  const change = button('Change answer', () => {
+    text.value = item.saved.answer
+    show(true)
+    text.focus()
+  })
+  const edit = form('Save answer', async () => {
+    const sent = text.value
+    if (!await act('build_answer', { id: build, question, answer: sent })) return
+    if (text.value === sent) {
+      text.value = ''
+      show(false)
+    }
+  }, text, use, cancel)
+  const node = el('li', '', ...linked(question), suggestion, answer, change, edit)
+  node.update = next => {
+    item = next
+    const { saved } = item
+    // An empty answer takes back a saved one.
+    text.required = !saved
+    suggestion.hidden = item.earlier
+    suggestion.update(item.suggestion)
+    answer.hidden = change.hidden = !saved || editing
+    if (saved) answer.update(saved)
+    edit.hidden = !!saved && !editing
+    use.hidden = !item.suggestion
+    cancel.hidden = !saved
+  }
+  return node
+}
+const open = build => build.questions.filter(item => !build.answers[item.question]).length
+
 function buildRow({ id }) {
-  const body = changed(el('div', 'about'), details)
+  const top = changed(el('div'), news), questions = el('ul', 'questions'), end = changed(el('div'), origin)
+  const body = el('div', 'about', top, questions, end)
   const toggle = collapsible('build.' + id, body, false)
   const release = el('span', 'tag', 'Release')
+  const asks = el('span', 'tag')
   const machine = select('Machine to run it on', [])
   const start = button('Start', async () => {
     start.disabled = true
@@ -33,7 +84,7 @@ function buildRow({ id }) {
   const cancel = button('Cancel', () => act('build_cancel', { id }))
   const note = el('p', 'note')
   note.setAttribute('role', 'status')
-  const head = el('div', 'row head', toggle, release, machine, start, cancel)
+  const head = el('div', 'row head', toggle, release, asks, machine, start, cancel)
   // The whole row opens it. The name is the button for the keyboard and for screen readers.
   head.onclick = event => event.target.closest('button, select') || toggle.click()
   const node = el('section', 'build', head, note, body)
@@ -43,6 +94,9 @@ function buildRow({ id }) {
     const waiting = run?.state === 'waiting', running = run?.state === 'running'
     toggle.textContent = build.name
     release.hidden = !build.release
+    const count = open(build)
+    asks.hidden = !count
+    asks.textContent = count + (count === 1 ? ' question' : ' questions')
     options(machine, state.machines.map(m => [m.id, m.name + (m.online ? '' : ' (offline)')]), run && (waiting || running) ? run.machine : machine.value)
     machine.disabled = waiting || running
     start.textContent = running ? 'Running' : 'Start'
@@ -55,7 +109,14 @@ function buildRow({ id }) {
     note.hidden = !text
     note.className = 'note ' + (run?.state === 'failed' ? 'danger' : 'muted')
     if (note.textContent !== text) note.textContent = text
-    body.update(build)
+    top.update(build)
+    end.update(build)
+    const asked = new Set(build.questions.map(item => item.question))
+    list(questions, [
+      ...build.questions.map(item => ({ ...item, saved: build.answers[item.question] })),
+      ...Object.entries(build.answers).filter(([question]) => !asked.has(question))
+        .map(([question, saved]) => ({ question, saved, earlier: true }))
+    ], item => item.question, item => questionRow(id, item), 'No questions')
   }
   machine.onchange = () => node.update(state.builds.find(build => build.id === id))
   return node
