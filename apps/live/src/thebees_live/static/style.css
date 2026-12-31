@@ -286,6 +286,23 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .recent article > .muted:empty { display: none }
 .recent .tag, .recent .alert { padding-block: 0 }
 .recent p { flex: 1; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.game { margin-bottom: 28px }
+.game h2 { margin-bottom: 10px }
+.monitor .build { padding: 0; margin-bottom: 10px }
+.build > .row { padding: 12px 18px }
+.build .head { cursor: pointer; border-radius: 6px }
+.build .head:hover { background: var(--hover) }
+.build .collapse { width: auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere }
+.build .collapse:hover { background: none }
+.build select { max-width: 200px; margin-left: auto }
+.build .head > :last-child { margin-left: 0 }
+.build .primary:disabled { cursor: default }
+.build .note { margin: 0; padding: 0 18px 12px 38px; overflow-wrap: anywhere }
+.about { padding: 2px 18px 16px 38px; border-top: 1px solid var(--line); overflow-wrap: anywhere }
+.about h3 { margin: 14px 0 6px }
+.about ul { margin: 0; padding-left: 18px }
+.about li { margin-bottom: 6px }
+.about .origin { margin-top: 16px }
 [hidden] { display: none !important }
 @media (max-width: 850px) {
   header { gap: 6px; flex-wrap: wrap; padding: 8px 12px 0 }
@@ -321,6 +338,11 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
   .recent .row > :last-child { order: 0 }
   .recent p { flex: 1 0 100%; order: 1 }
   .monitor section { padding: 12px }
+  .monitor .build { padding: 0 }
+  .build .row { flex-wrap: wrap; padding: 10px 12px }
+  .build .collapse { flex: 1 0 60% }
+  .build select { flex: 1 0 50%; max-width: none }
+  .build .note, .about { padding-inline: 12px }
   .member { grid-template-columns: 1fr auto; gap: 6px }
   .member span:nth-child(3) { grid-column: 1/-1 }
 }

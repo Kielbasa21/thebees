@@ -328,6 +328,42 @@ class TestTicketAndPlanCLI(unittest.TestCase):
         self.assertEqual(self._run(["plan", "group-rm", top, "--contents"])[1].strip(),
                          f"deleted {top} (2 groups, 0 tickets, 0 chats, 2 artifacts)")
 
+    def test_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = os.path.join(tmp, "play.sh")
+            with open(script, "w") as handle:
+                handle.write("#!/bin/sh\n")
+            send = ["build", "send", "--as", "a", "--game", "hexgame", "--json"]
+
+            def ok(*argv):
+                rc, out, err = self._run(list(argv))
+                self.assertEqual(rc, 0, err)
+                return json.loads(out)
+
+            tested = ["--script", script, "--tested", "ran it"]
+            self.assertEqual(self._run([*send, "--name", "R", *tested])[0], 2)  # not executable
+            os.chmod(script, 0o755)
+            self.assertEqual(self._run([*send, "--name", "R", "--script", script])[0], 2)
+            self.assertEqual(self._run([*send, "--name", "R", "--question", "a", "b", "c"])[0], 2)
+            self.assertEqual(self._run(["build", "send", "--as", "a", "--game", "chess", "--name", "R"])[0], 2)
+            first = ok(*send, "--name", "R", "--release", *tested, "--feature", "F", "--question", "Q", "S", "--question", "Q2")
+            self.assertEqual(first["questions"], [{"question": "Q", "suggestion": "S"}, {"question": "Q2", "suggestion": ""}])
+            again = ok(*send, "--name", "r", "--check", "C", "--feature", "")
+            self.assertEqual((again["id"], again["features"], again["checks"], again["script"], again["release"]),
+                             (first["id"], [], ["C"], script, True))
+            second = ok(*send, "--name", "R2", "--release")
+            self.assertEqual([(b["id"], b["release"]) for b in ok("build", "list", "--json")],
+                             [(second["id"], True), (first["id"], False)])
+            self.assertIn("Suggestion: S", self._run(["build", "show", first["id"]])[1])
+
+            os.environ["THEBEES_AGENT"] = "a"
+            self.assertEqual(self._run([*send, "--name", "R", *tested])[0], 2)
+            self.assertEqual(self._run(["build", "rm", first["id"]])[0], 2)
+            self.assertEqual(self._run([*send, "--name", "R", "--feature", "F"])[0], 0)
+            del os.environ["THEBEES_AGENT"]
+            self.assertEqual(self._run(["build", "rm", first["id"]])[0], 0)
+            self.assertEqual(self._run(["build", "show", first["id"]])[0], 1)
+
     def test_worker_scope_and_refusals(self):
         rc, out, _ = self._run(["ticket", "group-add", "G", "--description", "d", "--json"])
         gid = json.loads(out)["id"]

@@ -222,13 +222,13 @@ function openWorker(room, agent) {
   worker.update()
 }
 
-// Collapsed sections, hidden rooms and hidden kinds of agent survive live updates, tab changes and reloads.
-const prefs = { toggled: [], hidden: [], kinds: [] }
+// Collapsed sections, hidden rooms, hidden games and hidden kinds of agent survive live updates, tab changes and reloads.
+export const prefs = { toggled: [], hidden: [], kinds: [], games: [] }
 try {
   const saved = JSON.parse(localStorage.getItem('thebees.resources'))
   for (const name in prefs) if (Array.isArray(saved?.[name])) prefs[name] = saved[name]
 } catch { /* Storage is blocked or damaged: use the defaults. */ }
-function remember(name, item, on) {
+export function remember(name, item, on) {
   prefs[name] = prefs[name].filter(old => old !== item)
   if (on) prefs[name].push(item)
   try {

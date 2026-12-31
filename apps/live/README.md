@@ -54,6 +54,25 @@ long each has been working. The task is the agent's `--track` title, or else its
 agents are in a collapsed list below. The checkboxes at the top show or hide coordinators, workers, artists, reviewers
 and researchers; any other role, such as verifier or tester, counts as a worker. Click an agent for its log, notes and posts.
 
+## Builds
+
+The Builds tab lists the builds of each game that can be started, the release build first. A coordinator adds one after
+checking that it runs:
+
+    thebees build send --as ID --game hexgame --name "Economy stage 4" --room development --branch B --commit C \
+      --script /abs/path/play.sh --tested "started it, played two turns" \
+      --feature "Markets" --check "Prices after a trade" --question "Is the tax too high?" "Lower it to 5%"
+
+`--release` marks the game's one release build. Sending the same game and name again changes only the options given; a
+list option replaces its whole list, and `""` clears it. `thebees build list`, `show` and `rm` manage them. The tracker
+adds features, checks and questions it finds in posts, but workers cannot send a script.
+
+Start runs the script on this machine without arguments, in the script's folder, as you. Use a script that stays in the
+foreground until the game closes. If a test or measurement is running there, the build waits and says for which one. A
+script that was changed after it was sent does not start until its coordinator sends it again; files that the script
+uses are not checked. A game that is open keeps running when the page restarts, but a waiting start is dropped. The
+output is in `builds/build-N.log` in the thebees state folder.
+
 ## Access
 
 The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the

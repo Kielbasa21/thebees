@@ -16,15 +16,17 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from thebees import artifacts, jobs, spawn, store, tickets
+from thebees import artifacts, builds, jobs, spawn, store, tickets
 from thebees_live import machines, resources
 from thebees_live.assistants import ACTOR, SEATS, Assistants, SpawnFailed
+from thebees_live.launcher import Launcher
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8765
 MAX_POST_BYTES = artifacts.MAX_PICTURE_BYTES * 4 // 3 + 256 * 1024  # a picture arrives as base64
 SSE_INTERVAL_S = 1.0
 TRACKER_INTERVAL_S = 2.0
+STARTS_INTERVAL_S = 1.0
 MACHINES_TTL_S = 5.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 CSP = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -75,6 +77,7 @@ class Runtime:
         self.token = secrets.token_urlsafe(24)
         self.stop_event = threading.Event()
         self.assistants = Assistants(self.url)
+        self.launcher = Launcher()
         self._redis = redis_client
         self._resources = resources.Resources()
         self._board: tuple[int, dict] | None = None
@@ -104,7 +107,9 @@ class Runtime:
             self._machines = (time.monotonic(), machines.collect())
         state = {
             "ok": True, "version": 0, "ts_ms": int(time.time() * 1000), "redis_available": False, "redis_error": "",
-            "groups": [], "tickets": [], "chats": [], "artifacts": [], "machines": self._machines[1],
+            "groups": [], "tickets": [], "chats": [], "artifacts": [], "builds": [],
+            "games": [{"id": key, "name": name} for key, name in builds.GAMES.items()], "starts": self.launcher.status(),
+            "machines": self._machines[1],
             "assistants": [], "resources": resources.empty(),
             "settings": {"tracker_enabled": False, "tracked_rooms": [], "desk_room": tickets.DEFAULT_DESK_ROOM},
         }
@@ -119,6 +124,7 @@ class Runtime:
                     "tickets": tickets.list_tickets(r),
                     "chats": tickets.list_chats(r),
                     "artifacts": artifacts.list_artifacts(r),
+                    "builds": builds.list_builds(r),
                 })
             settings = tickets.get_settings(r)
             live = {
@@ -170,6 +176,14 @@ class Runtime:
             except SpawnFailed:
                 self.invalidate()  # recorded as the tracker's last_error
             except (Exception, SystemExit) as exc:  # one bad tick must not end tracking
+                self._log(exc)
+
+    def run_starts(self) -> None:
+        while not self.stop_event.wait(STARTS_INTERVAL_S):
+            try:
+                if self.launcher.tick(self.redis()):
+                    self.invalidate()
+            except (Exception, SystemExit) as exc:  # one bad tick must not strand a waiting build
                 self._log(exc)
 
     # ---- requests ----------------------------------------------------------
@@ -321,6 +335,15 @@ class Runtime:
     def _do_artifact_delete(self, r, args):
         _check(args, "id")
         return artifacts.delete_artifact(r, _text(args, "id"))
+
+    def _do_build_start(self, r, args):
+        args = _check(args, "id", "machine")
+        self.launcher.start(r, _text(args, "id"), _text(args, "machine"))
+        return {}
+
+    def _do_build_cancel(self, r, args):
+        self.launcher.cancel(_text(_check(args, "id"), "id"))
+        return {}
 
     def _do_assistant_stop(self, r, args):
         self.assistants.stop(r, self._assistant(args))
@@ -521,6 +544,7 @@ def run_live(args) -> int:
 
     previous = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGINT, signal.SIGTERM)}
     threading.Thread(target=runtime.run_tracker, daemon=True).start()
+    threading.Thread(target=runtime.run_starts, daemon=True).start()
     try:
         if not args.no_open:
             threading.Timer(0.25, webbrowser.open, (url,)).start()

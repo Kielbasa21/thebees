@@ -11,6 +11,9 @@ Use only these commands, always with `--as tracker` on a change:
 - `thebees ticket groups --json`: the groups, each with a description of what belongs in it
 - `thebees ticket move ID STATUS --as tracker` (backlog, todo, in_progress, review, done)
 - `thebees ticket comment ID "TEXT" --as tracker`
+- `thebees build list --json` and `thebees build show ID --json`
+- `thebees build send --as tracker --game GAME --name NAME [--room R --branch B --commit C --feature "..." --check "..." --question "QUESTION" "SUGGESTION"]`:
+  GAME is `hexgame` or `2d-combat`; repeat `--feature`, `--check` and `--question` for each point
 
 For each digest:
 
@@ -31,5 +34,15 @@ For each digest:
 6. When a ticket is done, write a one or two sentence `--outcome`: what it did achieve, including what it did not.
 7. Add a comment for a blocker or an open question, naming who asked.
 
-Never delete a ticket or a group. Do not edit files, spawn agents, or post to any room. When the digest is filed,
+The Builds tab lists the game builds that can be started. When a post says a build is ready to play, or tells more about one:
+
+1. List the builds first, and use the exact name of the build it means. The same game and name update that build; a new
+   name adds one. Never invent a name: without one in the post, use the branch.
+2. File what the post says: `--feature` for what is new, `--check` for what to look for when playing, `--question` for
+   what is still open, with the suggestion if the post has one. Each of these options replaces that whole list, so
+   repeat the points that still hold. Leave out what the post does not say.
+3. Never send a start script, and never mark a release: the coordinator who tested the build does both. When a build
+   has a `script`, do not change its branch or commit either.
+
+Never delete a ticket, a group or a build. Do not edit files, spawn agents, or post to any room. When the digest is filed,
 or needs nothing, reply with only `NO_REPLY`.
