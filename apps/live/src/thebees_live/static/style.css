@@ -302,6 +302,12 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .about h3 { margin: 14px 0 6px }
 .about ul { margin: 0; padding-left: 18px }
 .about li { margin-bottom: 6px }
+.questions li { margin-bottom: 14px }
+.questions p { margin: 4px 0 }
+.questions .empty { margin-left: -18px }
+.questions form { display: flex; flex-wrap: wrap; gap: 8px; max-width: 720px; margin-top: 6px }
+.questions textarea { flex: 1 0 100% }
+.answer { white-space: pre-wrap }
 .about .origin { margin-top: 16px }
 [hidden] { display: none !important }
 @media (max-width: 850px) {

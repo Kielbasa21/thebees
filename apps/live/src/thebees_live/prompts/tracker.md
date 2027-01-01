@@ -40,7 +40,8 @@ The Builds tab lists the game builds that can be started. When a post says a bui
    name adds one. Never invent a name: without one in the post, use the branch.
 2. File what the post says: `--feature` for what is new, `--check` for what to look for when playing, `--question` for
    what is still open, with the suggestion if the post has one. Each of these options replaces that whole list, so
-   repeat the points that still hold. Leave out what the post does not say.
+   repeat the points that still hold. Leave out what the post does not say. Keep the exact wording of a question that is
+   in the build's `answers`: the user has answered it, and the answer belongs to that wording.
 3. Never send a start script, and never mark a release: the coordinator who tested the build does both. When a build
    has a `script`, do not change its branch or commit either.
 

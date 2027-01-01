@@ -1788,6 +1788,10 @@ def cmd_build(r, args):
                 for one in b[key]:
                     text = one if key != "questions" else one["question"] + " | Suggestion: " + (one["suggestion"] or "none")
                     print(store.terminal_line("  - " + text))
+                    if key == "questions" and one["question"] in b["answers"]:
+                        print(store.terminal_line("    Answer: " + b["answers"].pop(one["question"])["answer"]))
+            for question, one in b["answers"].items():
+                print(store.terminal_line(f"answered earlier: {question} | Answer: {one['answer']}"))
         elif action == "rm":
             builds.delete_build(r, args.id)
             print(f"deleted {args.id}")
