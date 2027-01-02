@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "apps" / "live" / "src"))
 
 from thebees import builds, jobs, store, tickets  # noqa: E402
-from thebees_live import assistants, machines, resources, review, server  # noqa: E402
+from thebees_live import assistants, machines, resources, review, roles, server  # noqa: E402
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                3000.
@@ -892,6 +892,9 @@ class ActiveReviewTests(HTTPCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(cat_all["items"]), 3)
 
+        status, found = self.get_json("/api/roles")
+        self.assertEqual((status, found["automatic"]["roles"]), (200, []))
+
         # Serve real image with correct content type and nosniff header.
         status, headers, body = self.request("GET", horse["latest"]["src"])
         self.assertEqual(status, 200)
@@ -913,6 +916,83 @@ class ActiveReviewTests(HTTPCase):
             self.assertEqual(status, expected, bad_path)
         self.assertEqual(self.get_json("/api/art?room=dev&agent=nobody&path=art/a.png")[0], 404)
         self.assertEqual(self.request("GET", horse["latest"]["src"], headers={"Host": "evil.example"})[0], 403)
+
+
+class RolesTests(LiveCase):
+    CONFIG = {
+        "seats": {"claude": {"kind": "claude"}, "codex": {"kind": "codex"}, "agy": {"kind": "agy"}},
+        "models": [
+            {"model": "small", "index": 30, "effort": "low", "seats": ["claude"]},
+            {"model": "mid", "index": 50, "seats": ["codex"]},
+            {"model": "big", "index": 60, "seats": ["claude"]},
+            {"model": "reader", "index": 55, "seats": ["agy"]},
+            {"model": "painter", "index": 95, "seats": ["codex"], "roles": ["artist"]},
+        ],
+        "roles": {
+            "worker": {"min": 30, "max": 55, "prefer": ["big"], "avoid": ["small"]},
+            "verifier": {"min": 50, "max": 60, "writes": False},
+            "deep": {"min": 90, "max": 99},
+            "artist": {"min": 90, "max": 99},
+        },
+    }
+
+    def configure(self, text):
+        (self.tmp / "config.yaml").write_text(text)
+
+    def prefer(self, *entries):
+        (self.tmp / "preferences.yaml").write_text(json.dumps({"preferences": list(entries)}))
+        return roles.build()["written"]
+
+    def test_automatic_picks_follow_the_spawn_rules(self):
+        self.configure(json.dumps(self.CONFIG))
+        built = roles.build()["automatic"]
+        self.assertEqual(built["problem"], "")
+        worker, verifier, deep, artist = built["roles"]
+        names = lambda role, place: [agent["model"] for agent in role[place]]  # noqa: E731
+        # `big` is outside the band but named in prefer; `reader` runs read only; `painter` is for artists.
+        self.assertEqual([names(worker, p) for p in ("first", "then", "last")], [["big"], ["mid"], ["small"]])
+        self.assertEqual(worker["last"], [{"model": "small", "effort": "low", "seat": "claude"}])
+        self.assertTrue(worker["writes"])
+        self.assertEqual(names(verifier, "then"), ["big", "reader", "mid"])
+        self.assertFalse(verifier["writes"])
+        self.assertIn("No configured model", deep["problem"])
+        self.assertEqual(names(artist, "then"), ["painter"])
+
+    def test_broken_or_missing_files_are_reported_and_keep_the_rest(self):
+        self.prefer({"job": "Research", "agents": [{"model": "small"}]})
+        self.configure("roles: [")
+        built = roles.build()
+        self.assertIn("cannot parse", built["automatic"]["problem"])
+        self.assertEqual(len(built["written"]["items"]), 1)
+        (self.tmp / "config.yaml").unlink()
+        (self.tmp / "preferences.yaml").write_text("preferences: [")
+        built = roles.build()
+        self.assertEqual(built["automatic"], {"path": str(self.tmp / "config.yaml"), "roles": [], "problem": ""})
+        self.assertEqual(len(built["written"]["problems"]), 1)
+        (self.tmp / "preferences.yaml").unlink()
+        self.assertEqual((roles.build()["written"]["items"], roles.build()["written"]["problems"]), ([], []))
+
+    def test_bad_preferences_are_named_and_good_ones_kept(self):
+        written = self.prefer("text", {"agents": []}, {"job": "A", "agents": [{}]}, {"job": "B", "note": ["x"]}, {"job": "C"})
+        self.assertEqual([item["job"] for item in written["items"]], ["C"])
+        self.assertEqual(len(written["problems"]), 4)
+
+    def test_a_preference_is_checked_against_its_note(self):
+        note = self.tmp / "note.md"
+        note.write_text("Research is done by\n  small agents.")
+        entry = {"job": "Research", "source": str(note), "quote": "done by small agents"}
+        state = lambda: self.prefer(entry)["items"][0]["source_state"]  # noqa: E731
+        self.assertEqual(state(), "current")
+        note.write_text("Research is done by large agents.")
+        self.assertEqual(state(), "changed")
+        note.unlink()
+        self.assertEqual(state(), "missing")
+        self.assertEqual(self.prefer({"job": "Research"})["items"][0]["source_state"], "")
+
+    def test_assistants_name_their_model_or_role(self):
+        tracker, planner = roles.build()["assistants"]
+        self.assertEqual(tracker["agent"]["model"], assistants.TRACKER_MODEL)
+        self.assertEqual((planner["agent"], planner["role"]), (None, "worker"))
 
 
 if __name__ == "__main__":

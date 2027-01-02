@@ -90,6 +90,25 @@ version by default, with an option to show older versions when any were hidden. 
 distances, and icon sizes are kept separate. Click any piece to inspect it full size with keyboard arrow navigation.
 Images are served strictly from inside the agent's recorded workspace.
 
+The Roles sub-tab shows which agents are configured for which work. It is read only and reads its files on every refresh:
+
+- **Your preferences** come from `preferences.yaml` beside thebees' `config.yaml`. They are instructions that agents
+  follow, such as who does research; nothing enforces them. Each can name the note it came from and a `quote` from it.
+  The page marks a preference when that note no longer contains the quote.
+- **Automatic picks** are what `thebees spawn --role` chooses from `config.yaml`, in order, before quota is considered.
+- **Page assistants** are the models of the tracker and planner.
+
+```yaml
+preferences:
+- job: Research
+  agents:
+  - {step: One per topic, model: gemini-helium-low, effort: low, seat: agy}
+  - {step: Check and combine, model: claude-opus-5-6, effort: high, seat: claude}
+  note: Optional remark
+  source: ~/notes/agents.md
+  quote: Research is done by one small agent per topic
+```
+
 ## Access
 
 The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the

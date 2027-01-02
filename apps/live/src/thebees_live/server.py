@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from thebees import artifacts, builds, jobs, spawn, store, tickets
-from thebees_live import machines, resources, review
+from thebees_live import machines, resources, review, roles
 from thebees_live.assistants import ACTOR, SEATS, Assistants, SpawnFailed
 from thebees_live.launcher import Launcher
 
@@ -401,6 +401,8 @@ class Runtime:
             return resources.worker(r, arg("room"), arg("agent"))
         if path == "/api/art-catalog":
             return self._review.catalog(r, arg("room"), arg("agent"), include_all=arg("all") == "1")
+        if path == "/api/roles":
+            return roles.build()
         raise KeyError("not found")
 
 
