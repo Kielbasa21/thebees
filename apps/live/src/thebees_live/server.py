@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from thebees import artifacts, builds, jobs, spawn, store, tickets
-from thebees_live import machines, resources
+from thebees_live import machines, resources, review
 from thebees_live.assistants import ACTOR, SEATS, Assistants, SpawnFailed
 from thebees_live.launcher import Launcher
 
@@ -44,6 +44,10 @@ CONTENT_TYPES = {
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
     ".ico": "image/x-icon",
 }
 
@@ -80,6 +84,7 @@ class Runtime:
         self.launcher = Launcher()
         self._redis = redis_client
         self._resources = resources.Resources()
+        self._review = review.ArtReview()
         self._board: tuple[int, dict] | None = None
         self._machines: tuple[float, list] | None = None
         self._build_lock = threading.Lock()
@@ -110,7 +115,7 @@ class Runtime:
             "groups": [], "tickets": [], "chats": [], "artifacts": [], "builds": [],
             "games": [{"id": key, "name": name} for key, name in builds.GAMES.items()], "starts": self.launcher.status(),
             "machines": self._machines[1],
-            "assistants": [], "resources": resources.empty(),
+            "assistants": [], "resources": resources.empty(), "art_review": review.empty(),
             "settings": {"tracker_enabled": False, "tracked_rooms": [], "desk_room": tickets.DEFAULT_DESK_ROOM},
         }
         try:
@@ -134,6 +139,7 @@ class Runtime:
                 "machines": [{**machine, "jobs": jobs.snapshot(r)} for machine in self._machines[1]],
                 "assistants": self.assistants.status(r, settings["desk_room"]),
                 "resources": self._resources.build(r),
+                "art_review": self._review.build(r),
                 "redis_available": True,
             }
         except (Exception, SystemExit) as exc:  # the page stays up and says what is wrong
@@ -365,6 +371,8 @@ class Runtime:
             return resources.room_posts(r, arg("room"), arg("archive"))
         if path == "/api/worker":
             return resources.worker(r, arg("room"), arg("agent"))
+        if path == "/api/art-catalog":
+            return self._review.catalog(r, arg("room"), arg("agent"), include_all=arg("all") == "1")
         raise KeyError("not found")
 
 
@@ -460,6 +468,22 @@ class Handler(BaseHTTPRequestHandler):
         # An id is never used again and its picture never changes.
         self._send(200, found["body"], found["type"], "private, max-age=86400")
 
+    def _art(self, query: dict) -> None:
+        def arg(name):
+            return (query.get(name) or [""])[0]
+
+        found = {}
+
+        def read(r):
+            found["type"], found["body"] = review.read_art_file(r, arg("room"), arg("agent"), arg("path"))
+            return {}
+
+        status, answer = self.runtime.respond(read)
+        if status != 200:
+            self._json(status, answer)
+            return
+        self._send(200, found["body"], found["type"], "private, max-age=300")
+
     def _events(self) -> None:
         self._head(200, "text/event-stream; charset=utf-8")
         self.send_header("Connection", "close")
@@ -484,6 +508,8 @@ class Handler(BaseHTTPRequestHandler):
             self._events()
         elif parsed.path == "/api/picture":
             self._picture((urllib.parse.parse_qs(parsed.query).get("id") or [""])[0])
+        elif parsed.path == "/api/art":
+            self._art(urllib.parse.parse_qs(parsed.query))
         elif parsed.path.startswith("/api/"):
             query = urllib.parse.parse_qs(parsed.query)
             self._json(*self.runtime.respond(self.runtime.read, parsed.path, query))

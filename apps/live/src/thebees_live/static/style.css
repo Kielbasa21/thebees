@@ -46,7 +46,7 @@ header strong { font: bold 18px ui-monospace, monospace; letter-spacing: -.9px }
 nav { gap: 20px }
 nav a {
   color: #c4cad4; text-decoration: none; padding: 15px 4px 12px;
-  font-weight: 550; border-bottom: 3px solid transparent;
+  font-weight: 550; border-bottom: 3px solid transparent; white-space: nowrap;
 }
 nav a:hover, nav [aria-current] { color: white; border-color: var(--gold) }
 #connection { margin-left: auto; font: 12px ui-monospace, monospace; color: #cbd2da }
@@ -309,11 +309,70 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
 .questions textarea { flex: 1 0 100% }
 .answer { white-space: pre-wrap }
 .about .origin { margin-top: 16px }
+.review-root { height: 100%; overflow: auto }
+.review-page { max-width: 1440px }
+.review-page > .toolbar { padding: 0 0 14px; margin-bottom: 16px }
+.review-page > .toolbar h1 { margin-right: 0; max-width: none }
+.review-page > .toolbar > .muted { margin-right: auto }
+.review-page > .toolbar input[type=search] { max-width: 240px; width: 220px }
+.review-head { gap: 10px }
+.review-head > .muted { margin-right: auto }
+.older-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); cursor: pointer }
+.older-toggle > :last-child { margin-left: 0 }
+.review-summary { margin-bottom: 14px }
+.review-summary p { margin: 0 0 4px }
+.art-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin-bottom: 24px }
+.catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px }
+.art-card, .catalog-item {
+  margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+  overflow: hidden; cursor: pointer; transition: border-color .12s ease;
+}
+.art-card:hover, .catalog-item:hover { border-color: var(--dim) }
+.art-card-inner, .catalog-inner { display: flex; flex-direction: column; height: 100% }
+.art-thumb {
+  aspect-ratio: 16 / 10; background: var(--bg); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 6px;
+}
+.catalog-item .art-thumb { aspect-ratio: 4 / 3 }
+.art-thumb img { width: 100%; height: 100%; object-fit: contain; display: block }
+.empty-thumb { color: var(--dim) }
+.art-card-body, .catalog-meta { padding: 11px 13px; display: flex; flex-direction: column; gap: 6px; flex: 1 }
+.art-card-body b, .catalog-meta b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.art-card-body .row, .catalog-meta .row { gap: 6px; min-width: 0 }
+.art-card-body .row > :last-child, .catalog-meta .row > :last-child { flex: none; white-space: nowrap }
+.catalog-meta .row > .muted:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.art-card-body code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.art-track { margin: 0; font-size: 13px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.art-doing { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.retired-review { margin-top: 8px }
+.retired-review > h3 { margin-bottom: 10px }
+.older-item { opacity: .72 }
+dialog:has(.art-viewer) {
+  margin: auto; width: min(1160px, 96vw); height: min(92dvh, 900px);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+dialog:has(.art-viewer) .panel-body { display: flex; flex-direction: column; height: calc(100% - 53px); padding: 14px 18px }
+.art-viewer { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; margin: 0 }
+.art-stage {
+  flex: 1; min-height: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  display: flex; align-items: center; justify-content: center; padding: 8px; overflow: hidden;
+}
+.art-full { max-width: 100%; max-height: 100%; object-fit: contain; display: block }
+.art-viewer p { margin: 0; overflow-wrap: anywhere }
+.button-link {
+  display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--surface); color: var(--ink); text-decoration: none; font-weight: 550; font-size: 13px;
+}
+.button-link:hover { background: var(--hover) }
+@media (prefers-reduced-motion: reduce) {
+  .art-card, .catalog-item { transition: none }
+}
 [hidden] { display: none !important }
 @media (max-width: 850px) {
   header { gap: 6px; flex-wrap: wrap; padding: 8px 12px 0 }
-  nav { order: 3; width: 100%; justify-content: space-between; gap: 4px }
-  nav a { padding: 7px 3px }
+  nav { order: 3; width: 100%; justify-content: flex-start; gap: 14px; overflow-x: auto; scrollbar-width: none }
+  nav::-webkit-scrollbar { display: none }
+  nav a { padding: 7px 2px; flex: none }
   .board, .planning, .chat { display: flex; flex-direction: column }
   aside { max-height: 26dvh; flex: none; padding: 8px 12px; border-bottom: 1px solid var(--line) }
   aside > .row { padding-bottom: 0 }
@@ -351,4 +410,7 @@ progress { width: 100%; accent-color: var(--green); height: 10px }
   .build .note, .about { padding-inline: 12px }
   .member { grid-template-columns: 1fr auto; gap: 6px }
   .member span:nth-child(3) { grid-column: 1/-1 }
+  .art-grid, .catalog-grid { grid-template-columns: 1fr }
+  .review-page > .toolbar > .muted { order: -1; width: 100% }
+  dialog:has(.art-viewer) { width: 100vw; height: 100dvh; border-radius: 0; border: 0 }
 }
