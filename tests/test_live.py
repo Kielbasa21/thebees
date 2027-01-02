@@ -662,6 +662,62 @@ class BuildTests(HTTPCase):
             self.assertEqual(self.action("build_answer", answer="x", **bad)[0], 404)
         self.assertEqual(self.action("build_answer", id=build["id"], question="", answer="x")[0], 400)
 
+    def test_answer_notifies_build_owner_and_handles_fallbacks(self):
+        build = self.send(
+            room="dev", branch="feat/eco", commit="abc1234", questions=[("Tax?", "5%")],
+        )
+        self.ok("build_answer", id=build["id"], question="Tax?", answer="  Lower it to 5%  ")
+        posts = self.r.xrange(store.k_stream("dev"))
+        self.assertEqual(len(posts), 1)
+        _, fields = posts[0]
+        self.assertEqual(fields["from"], "web")
+        self.assertEqual(fields["to"], "dev-1")
+        self.assertEqual(fields["kind"], "msg")
+        self.assertEqual(fields["topic"], "build-answer")
+        self.assertNotIn("cc", fields)
+        self.assertTrue(store.wakes(fields, "dev-1", set()))
+        for expected in (build["id"], "Release", "feat/eco", "abc1234", "Tax?", "Lower it to 5%"):
+            self.assertIn(expected, fields["body"])
+        self.assertNotIn("  Lower it to 5%  ", fields["body"])
+
+        # Clearing an answer (empty or whitespace-only) does not post a wake message.
+        self.ok("build_answer", id=build["id"], question="Tax?", answer="   ")
+        self.assertEqual(self.r.xrange(store.k_stream("dev")), posts)
+
+        # Fallback to created_by when updated_by is empty, and to live-server when room is empty.
+        no_room = builds.send_build(
+            self.r, "2d-combat", "Nightly", actor="creator-1", questions=[("Ship?", "")],
+        )
+        self.r.hdel(builds.k_build(no_room["id"]), "updated_by")
+        self.ok("build_answer", id=no_room["id"], question="Ship?", answer="Yes")
+        fallback_posts = self.r.xrange(store.k_stream("live-server"))
+        self.assertEqual(len(fallback_posts), 1)
+        _, fb = fallback_posts[0]
+        self.assertEqual((fb["from"], fb["to"], fb["kind"], fb["topic"]), ("web", "creator-1", "msg", "build-answer"))
+        self.assertIn(no_room["id"], fb["body"])
+        self.assertIn("Ship?", fb["body"])
+        self.assertIn("Yes", fb["body"])
+
+        # Rolled rooms receive the wake in the successor stream.
+        self.r.set(store.k_moved("dev"), "dev-2")
+        self.ok("build_answer", id=build["id"], question="Tax?", answer="Try 4%")
+        rolled = self.r.xrange(store.k_stream("dev-2"))
+        self.assertEqual(len(rolled), 1)
+        self.assertEqual(rolled[0][1]["to"], "dev-1")
+        self.assertIn("Try 4%", rolled[0][1]["body"])
+
+        # Invalid/missing recipient or notification failure never breaks saving the answer.
+        for bad_owner in ("", "all"):
+            self.r.hset(builds.k_build(no_room["id"]), mapping={"updated_by": bad_owner, "created_by": bad_owner})
+            saved = self.ok("build_answer", id=no_room["id"], question="Ship?", answer=f"ok-{bad_owner or 'none'}")
+            self.assertEqual(saved["build"]["answers"]["Ship?"]["answer"], f"ok-{bad_owner or 'none'}")
+        self.assertEqual(len(self.r.xrange(store.k_stream("live-server"))), 1)
+
+        self.r.hset(builds.k_build(no_room["id"]), mapping={"updated_by": "creator-1", "created_by": "creator-1"})
+        with mock.patch.object(store, "append_post", side_effect=RuntimeError("boom")):
+            saved = self.ok("build_answer", id=no_room["id"], question="Ship?", answer="Still saved")
+        self.assertEqual(saved["build"]["answers"]["Ship?"]["answer"], "Still saved")
+
     def test_start_runs_the_script_without_the_thebees_environment(self):
         os.environ["THEBEES_ROOM"] = "x"
         self.addCleanup(os.environ.pop, "THEBEES_ROOM", None)

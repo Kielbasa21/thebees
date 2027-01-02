@@ -349,7 +349,35 @@ class Runtime:
 
     def _do_build_answer(self, r, args):
         _check(args, "id", "question", "answer")
-        return {"build": builds.answer_question(r, _text(args, "id"), _text(args, "question"), _text(args, "answer"), actor=ACTOR)}
+        question, answer = _text(args, "question"), _text(args, "answer")
+        build = builds.answer_question(r, _text(args, "id"), question, answer, actor=ACTOR)
+        if answer.strip():
+            self._notify_build_answer(r, build, question.strip(), answer.strip())
+        return {"build": build}
+
+    def _notify_build_answer(self, r, build: dict, question: str, answer: str) -> None:
+        try:
+            room = resources.safe_id((build.get("room") or "").strip() or "live-server")
+            recipient = (build.get("updated_by") or "").strip() or (build.get("created_by") or "").strip()
+            if not recipient:
+                return
+            to = resources.safe_id(recipient)
+            if to == "all":
+                return
+            name = store.terminal_line(build.get("name") or "")
+            ref = " ".join(part for part in (
+                f"branch {store.terminal_line(build['branch'])}" if build.get("branch") else "",
+                f"commit {store.terminal_line(build['commit'])}" if build.get("commit") else "",
+            ) if part)
+            header = f"Build answer on {build['id']}"
+            if name:
+                header += f" ({name})"
+            if ref:
+                header += f" [{ref}]"
+            body = f"{header}\nQ: {store.terminal_text(question)}\nA: {store.terminal_text(answer)}"
+            store.append_post(r, room, store.make_fields(ACTOR, to, body, kind="msg", topic="build-answer"))
+        except (Exception, SystemExit) as exc:
+            self._log(exc)
 
     def _do_build_cancel(self, r, args):
         self.launcher.cancel(_text(_check(args, "id"), "id"))
