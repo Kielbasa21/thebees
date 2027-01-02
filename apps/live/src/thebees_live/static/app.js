@@ -2,6 +2,7 @@ import { el, row, button, empty } from './ui.js'
 import { board, planning, openItem } from './work.js'
 import { machines, resources } from './monitor.js'
 import { builds } from './builds.js'
+import { review } from './review.js'
 import { isId } from './links.js'
 
 const main = document.querySelector('main')
@@ -9,7 +10,8 @@ const dialog = document.querySelector('dialog')
 const error = document.querySelector('#error')
 const connection = document.querySelector('#connection')
 const mock = new URLSearchParams(location.search).get('mock') === '1' && import('./dev/mock.js')
-const views = { board, planning, builds, machines, resources }
+const views = { board, planning, builds, review, machines, resources }
+const titles = { review: 'Active Review' }
 export let state
 export let dragging
 let current, live, redisError, refreshId = 0
@@ -64,7 +66,9 @@ dialog.oncancel = event => {
   closePanel()
 }
 dialog.onclick = e => {
-  if (e.target === dialog && e.clientX < dialog.getBoundingClientRect().left) closePanel()
+  if (e.target !== dialog) return
+  const r = dialog.getBoundingClientRect()
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closePanel()
 }
 
 // One request at a time per open detail. Coalesce snapshots while it is loading.
@@ -122,7 +126,7 @@ export function redraw() {
       if (a.hash === '#' + name) a.setAttribute('aria-current', 'page')
       else a.removeAttribute('aria-current')
     }
-    document.title = 'thebees · ' + name
+    document.title = 'thebees · ' + (titles[name] || name)
     main.replaceChildren(views[name]())
   }
   main.firstChild.update()

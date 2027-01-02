@@ -135,7 +135,48 @@ const data = {
       windows: ['5 hours', 'Weekly'].map((label, j) =>
         ({ label, used_pct: 37 + i * 28 + j * 9, resets_at: ago(j ? -3200 : -140) }))
     })) }
+  },
+  art_review: {
+    agents: [
+      {
+        room: 'live-web', agent: 'astra-horse-pass', role: 'artist', track: 'Hero horse art pass',
+        doing: 'Refining 32-frame walk strip and mane silhouette', model: 'gpt-6.3-astra',
+        state: 'working', state_at: ago(1), joined: ago(25), present: true, active: true,
+        art_dirs: ['art/livestock'], item_count: 3, hidden_count: 2,
+        latest: { path: 'art/livestock/horse_hero_v3.png', name: 'horse_hero_v3.png', dir: 'art/livestock',
+          mtime_ms: now - 60000, size: 1045763, is_source: false, fresh: true, is_latest: true,
+          hidden_versions: 2, src: 'dev/sketch.svg' }
+      },
+      {
+        room: 'runtime', agent: 'astra-ui-icons', role: 'artist', track: 'HUD icon set',
+        doing: '', model: 'gpt-6.3-astra', state: 'retired', state_at: ago(180), joined: ago(240),
+        present: false, active: false, art_dirs: ['art/ui_icons'], item_count: 2, hidden_count: 0,
+        latest: { path: 'art/ui_icons/proof.png', name: 'proof.png', dir: 'art/ui_icons',
+          mtime_ms: now - 180 * 60000, size: 215040, is_source: false, fresh: true, is_latest: true,
+          hidden_versions: 0, src: 'dev/sketch.svg' }
+      }
+    ]
   }
+}
+const artCatalogs = {
+  'live-web:astra-horse-pass': [
+    { path: 'art/livestock/horse_hero_v3.png', name: 'horse_hero_v3.png', dir: 'art/livestock',
+      mtime_ms: now - 60000, size: 1045763, is_source: false, fresh: true, is_latest: true, hidden_versions: 2, src: 'dev/sketch.svg' },
+    { path: 'art/livestock/horse_hero_v2.png', name: 'horse_hero_v2.png', dir: 'art/livestock',
+      mtime_ms: now - 600000, size: 998120, is_source: false, fresh: true, is_latest: false, hidden_versions: 0, src: 'dev/sketch.svg' },
+    { path: 'art/livestock/horse_hero_v1.png', name: 'horse_hero_v1.png', dir: 'art/livestock',
+      mtime_ms: now - 1200000, size: 910440, is_source: false, fresh: true, is_latest: false, hidden_versions: 0, src: 'dev/sketch.svg' },
+    { path: 'art/livestock/lod_compare.png', name: 'lod_compare.png', dir: 'art/livestock',
+      mtime_ms: now - 180000, size: 781737, is_source: false, fresh: true, is_latest: true, hidden_versions: 0, src: 'dev/sketch.svg' },
+    { path: 'art/livestock/sources/coats.png', name: 'coats.png', dir: 'art/livestock/sources',
+      mtime_ms: now - 3600000, size: 3670037, is_source: true, fresh: false, is_latest: true, hidden_versions: 0, src: 'dev/sketch.svg' }
+  ],
+  'runtime:astra-ui-icons': [
+    { path: 'art/ui_icons/proof.png', name: 'proof.png', dir: 'art/ui_icons',
+      mtime_ms: now - 180 * 60000, size: 215040, is_source: false, fresh: true, is_latest: true, hidden_versions: 0, src: 'dev/sketch.svg' },
+    { path: 'art/ui_icons/clock.png', name: 'clock.png', dir: 'art/ui_icons',
+      mtime_ms: now - 185 * 60000, size: 194220, is_source: false, fresh: true, is_latest: true, hidden_versions: 0, src: 'dev/sketch.svg' }
+  ]
 }
 let seq = 200
 const find = (items, id) => items.find(item => item.id === id)
@@ -178,8 +219,17 @@ export function request(path, params, body) {
     case 'room':
       return { ok: true, room: params.room, posts: params.archive ? archive : room?.recent_posts || [] }
     case 'worker':
-      return { ok: true, member: room.members.find(m => m.agent === params.agent),
-        log_tail: ['Connecting to room…', 'Ready', 'Collected 12 tests'], notes: 'Next run the full suite.', posts: room.recent_posts }
+      return { ok: true, member: room?.members.find(m => m.agent === params.agent) || { agent: params.agent, role: 'artist', state: 'working', model: 'gpt-6.3-astra', cost_usd: 1.2, tokens_in: 12000, tokens_out: 3000 },
+        log_tail: ['Connecting to room…', 'Ready', 'Rendered horse_hero_v3.png'], notes: 'Next refine tail frames.', posts: room?.recent_posts || [] }
+    case 'art-catalog': {
+      const key = `${params.room}:${params.agent}`
+      const agent = data.art_review.agents.find(a => a.room === params.room && a.agent === params.agent)
+      const all = artCatalogs[key] || []
+      const includeAll = params.all === '1'
+      const items = includeAll ? all : all.filter(item => item.is_latest)
+      const hidden = all.filter(item => !item.is_latest).length
+      return { ok: true, agent: structuredClone(agent), items: structuredClone(items), hidden_count: hidden, include_all: includeAll }
+    }
     case 'action':
       mutate(body)
       data.version++

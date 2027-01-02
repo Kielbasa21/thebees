@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "apps" / "live" / "src"))
 
 from thebees import builds, jobs, store, tickets  # noqa: E402
-from thebees_live import assistants, machines, resources, server  # noqa: E402
+from thebees_live import assistants, machines, resources, review, server  # noqa: E402
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                3000.
@@ -725,6 +725,138 @@ class BuildTests(HTTPCase):
         self.assertEqual(self.action("build_start", id=notes["id"], machine="local")[0], 400)
         self.ok("build_start", id=build["id"], machine="local")
         self.assertIn("Stopped with code 3: no display", self.settle("failed")["note"])
+
+
+class ActiveReviewTests(HTTPCase):
+    PNG = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    def join_artist(self, room, agent, workspace, *, role="artist", state="working", present=True, track="", joined=""):
+        self.r.hset(store.k_member(room, agent), mapping={
+            "role": role,
+            "workspace": str(workspace),
+            "state": state,
+            "track": track,
+            "model": "gpt-6.3-astra",
+            "joined": joined or "2027-01-01T12:00:00+00:00",
+        })
+        if present:
+            self.r.set(store.k_presence(room, agent), "1")
+        self.post(room, agent, f"{agent} ready")
+
+    def write_img(self, path: Path, mtime: float | None = None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.PNG)
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+
+    def get_json(self, path):
+        status, _, data = self.request("GET", path)
+        return status, json.loads(data)
+
+    def test_collapse_versions_keeps_latest_and_preserves_distinct_variants(self):
+        items = [
+            {"path": "art/horse_v1.png", "mtime_ns": 100},
+            {"path": "art/horse_v3.png", "mtime_ns": 300},
+            {"path": "art/horse_v2.png", "mtime_ns": 200},
+            {"path": "art/r1/preview.png", "mtime_ns": 100},
+            {"path": "art/r2/preview.png", "mtime_ns": 200},
+            {"path": "art/hero_old.png", "mtime_ns": 400},
+            {"path": "art/hero.png", "mtime_ns": 350},
+            {"path": "art/before.png", "mtime_ns": 100},
+            {"path": "art/after.png", "mtime_ns": 150},
+            # Distinct variants that must never be collapsed:
+            {"path": "art/horse_lod0.png", "mtime_ns": 100},
+            {"path": "art/horse_lod1.png", "mtime_ns": 100},
+            {"path": "art/field_3.5.png", "mtime_ns": 100},
+            {"path": "art/field_10.png", "mtime_ns": 100},
+            {"path": "art/village_32.png", "mtime_ns": 100},
+            {"path": "art/village_64.png", "mtime_ns": 100},
+        ]
+        latest, hidden = review.collapse_versions(items)
+        kept = {item["path"]: item["hidden_versions"] for item in latest}
+        self.assertEqual(hidden, 5)
+        self.assertEqual(kept["art/horse_v3.png"], 2)
+        self.assertEqual(kept["art/r2/preview.png"], 1)
+        self.assertEqual(kept["art/hero.png"], 1)
+        self.assertEqual(kept["art/after.png"], 1)
+        for distinct in (
+            "art/horse_lod0.png", "art/horse_lod1.png",
+            "art/field_3.5.png", "art/field_10.png",
+            "art/village_32.png", "art/village_64.png",
+        ):
+            self.assertIn(distinct, kept)
+        all_items, hidden_all = review.collapse_versions(items, include_all=True)
+        self.assertEqual(len(all_items), len(items))
+        self.assertEqual(hidden_all, 5)
+        self.assertEqual(sum(1 for i in all_items if not i["is_latest"]), 5)
+
+    def test_shared_workspace_isolation_catalog_and_image_serving(self):
+        ws = self.tmp / "hexgame-art"
+        self.write_img(ws / "art" / "livestock" / "horse_v1.png", mtime=1_700_000_100)
+        self.write_img(ws / "art" / "livestock" / "horse_v2.png", mtime=1_700_000_200)
+        self.write_img(ws / "art" / "livestock" / "sources" / "coats.png", mtime=1_700_000_500)
+        self.write_img(ws / "art" / "crops" / "preview.png", mtime=1_700_000_150)
+        (ws / "art" / "livestock" / "horse.py").write_text("# mesh\n")
+        (ws / "secret.txt").write_text("do not serve")
+        outside = self.tmp / "outside.png"
+        self.write_img(outside)
+        (ws / "art" / "livestock" / "escape.png").symlink_to(outside)
+
+        self.join_artist("dev", "astra-horse-pass", ws, state="working", present=True, track="Hero horse")
+        self.join_artist("dev", "astra-crops-high", ws, state="retired", present=False, track="Standing crops")
+        self.join_artist("dev", "dev-worker", ws, role="worker", state="working", present=True, track="Code")
+        # Git branch mention in a brief must not pollute art_dirs.
+        self.post("dev", "coord", "Workspace hexgame-art, branch art/transitions. Work in art/crops.", to="astra-crops-high")
+        log_file = Path(store.room_file("dev", "astra-horse-pass.log"))
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text(f"[19:15:00] ▸ edit {ws / 'art' / 'livestock' / 'horse.py'}\n")
+
+        state = self.state()
+        agents = state["art_review"]["agents"]
+        self.assertEqual([a["agent"] for a in agents], ["astra-horse-pass", "astra-crops-high"])
+        horse, crops = agents
+        self.assertTrue(horse["active"])
+        self.assertFalse(crops["active"])
+        self.assertEqual(horse["art_dirs"], ["art/livestock"])
+        self.assertEqual(crops["art_dirs"], ["art/crops"])
+        # Latest prefers rendered preview over newer sources/ texture.
+        self.assertEqual(horse["latest"]["path"], "art/livestock/horse_v2.png")
+        self.assertEqual(horse["item_count"], 2)  # horse_v2 + sources/coats (horse_v1 hidden, symlink skipped)
+        self.assertEqual(horse["hidden_count"], 1)
+
+        # Catalog endpoint returns latest only by default, and all with all=1.
+        status, cat = self.get_json("/api/art-catalog?room=dev&agent=astra-horse-pass")
+        self.assertEqual(status, 200)
+        self.assertEqual([i["path"] for i in cat["items"]], ["art/livestock/horse_v2.png", "art/livestock/sources/coats.png"])
+        self.assertEqual(cat["hidden_count"], 1)
+
+        status, cat_all = self.get_json("/api/art-catalog?room=dev&agent=astra-horse-pass&all=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(cat_all["items"]), 3)
+
+        # Serve real image with correct content type and nosniff header.
+        status, headers, body = self.request("GET", horse["latest"]["src"])
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(body, self.PNG)
+
+        # Security: traversal, symlink escape, non-image, absolute path, unknown agent.
+        for bad_path, expected in (
+            ("../outside.png", 400),
+            ("/etc/passwd", 400),
+            ("art/livestock/escape.png", 400),
+            ("secret.txt", 400),
+            ("art/livestock/missing.png", 404),
+        ):
+            status, _, _ = self.request(
+                "GET", f"/api/art?room=dev&agent=astra-horse-pass&path={bad_path}",
+            )
+            self.assertEqual(status, expected, bad_path)
+        self.assertEqual(self.get_json("/api/art?room=dev&agent=nobody&path=art/a.png")[0], 404)
+        self.assertEqual(self.request("GET", horse["latest"]["src"], headers={"Host": "evil.example"})[0], 403)
 
 
 if __name__ == "__main__":

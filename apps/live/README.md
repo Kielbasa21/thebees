@@ -76,6 +76,18 @@ script that was changed after it was sent does not start until its coordinator s
 uses are not checked. A game that is open keeps running when the page restarts, but a waiting start is dropped. The
 output is in `builds/build-N.log` in the thebees state folder.
 
+## Active Review
+
+The Active Review tab shows a grid of art agents (`role` of `artist` or `visual`) across live rooms, with each card
+displaying that agent's latest render alongside its task and state. Retired art agents sit in a collapsed section below.
+
+Click an agent card to open its art catalog. When several agents share one repository, each agent's catalog is scoped
+from its edited files, room posts, or matching `art/<area>` folder so unrelated tracks stay separate. Versioned renders
+(such as `_v1`/`_v2`, `_r1`/`_r2`, `pass1`/`pass2`, `before`/`after`, or versioned folders) collapse to the latest
+version by default, with an option to show older versions when any were hidden. Distinct LODs (`lod0`/`lod1`), camera
+distances, and icon sizes are kept separate. Click any piece to inspect it full size with keyboard arrow navigation.
+Images are served strictly from inside the agent's recorded workspace.
+
 ## Access
 
 The server binds to loopback only. It refuses foreign `Host` and `Origin` headers, and every change needs the

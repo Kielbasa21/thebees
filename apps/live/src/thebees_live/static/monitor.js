@@ -207,7 +207,7 @@ export function openRoom(room, archive) {
   history.update()
 }
 
-function openWorker(room, agent) {
+export function openWorker(room, agent) {
   const log = el('pre')
   const notes = el('p')
   const feed = el('div')
