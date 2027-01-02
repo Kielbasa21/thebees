@@ -230,6 +230,21 @@ export function request(path, params, body) {
       const hidden = all.filter(item => !item.is_latest).length
       return { ok: true, agent: structuredClone(agent), items: structuredClone(items), hidden_count: hidden, include_all: includeAll }
     }
+    case 'roles': {
+      const agent = (model, effort, seat, step = '') => ({ model, effort, seat, step })
+      const entry = (job, agents, source_state, note = '') => ({ job, agents, note, source: '~/notes/agents.md', quote: 'Research is done by one small agent per topic', source_state })
+      const role = (role, about, first, then, last, writes = true) => ({ role, about, writes, first, then, last, problem: '' })
+      return { ok: true,
+        written: { path: '~/.config/thebees/preferences.yaml', problems: [], items: [
+          entry('Research', [agent('gemini-helium-low', 'low', 'agy', 'One per topic'), agent('claude-opus-5-6', 'high', 'claude', 'Check and combine')], 'current'),
+          entry('Art review', [agent('gpt-6.3-astra', 'max', 'codex')], 'changed', 'Only for one branch.')
+        ] },
+        automatic: { path: '~/.config/thebees/config.yaml', problem: '', roles: [
+          role('worker', 'Normal building work', [agent('gemini-helium-high', '', 'agy')], [agent('claude-sonnet-5-6', 'medium', 'claude')], [agent('gpt-*-sol', 'medium', 'codex')]),
+          role('verifier', 'Reviews of finished work', [], [agent('claude-opus-5-6', 'low', 'claude')], [], false)
+        ] },
+        assistants: [{ name: 'tracker', role: '', agent: agent('claude-haiku-5-5', 'low', 'claude') }, { name: 'planner', role: 'worker', agent: null }] }
+    }
     case 'action':
       mutate(body)
       data.version++

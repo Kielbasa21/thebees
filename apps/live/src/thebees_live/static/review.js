@@ -1,5 +1,6 @@
 import { state, detail, panel } from './app.js'
 import { collapsible, openWorker } from './monitor.js'
+import { roles } from './roles.js'
 import { el, row, button, input, select, options, list, changed, muted, empty, time } from './ui.js'
 
 const bytes = n => {
@@ -256,7 +257,16 @@ export function review() {
   const retiredSection = el('section', 'retired-review', el('h3', '', retiredToggle), retiredBody)
 
   const overview = el('div', 'monitor review-page', toolbar, activeGrid, activeEmpty, retiredSection)
-  const root = el('div', 'review-root', overview)
+  const pane = el('div', '', overview)
+  const rolesPage = roles()
+  const tabs = ['Art', 'Roles'].map(name => button(name, () => show(name)))
+  const root = el('div', 'review-root', el('div', 'subtabs', ...tabs), pane, rolesPage)
+  function show(name) {
+    for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.textContent === name))
+    rolesPage.hidden = name !== 'Roles'
+    pane.hidden = !rolesPage.hidden
+    draw()
+  }
 
   let selected = null
   let catalogNode = null
@@ -267,14 +277,18 @@ export function review() {
     catalogNode = agentCatalogView(room, agent, () => {
       selected = null
       catalogNode = null
-      root.replaceChildren(overview)
+      pane.replaceChildren(overview)
       draw()
     })
-    root.replaceChildren(catalogNode)
-    root.parentElement?.scrollTo({ top: 0 })
+    pane.replaceChildren(catalogNode)
+    root.scrollTo({ top: 0 })
   }
 
   function draw() {
+    if (!rolesPage.hidden) {
+      rolesPage.update()
+      return
+    }
     if (selected && catalogNode) {
       catalogNode.update()
       return
@@ -334,5 +348,6 @@ export function review() {
   search.oninput = draw
   roomFilter.onchange = draw
   root.update = draw
+  show('Art')
   return root
 }
